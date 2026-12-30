@@ -97,6 +97,7 @@ impl SoundEvent {
     pub fn for_kind(kind: MessageKind) -> Option<SoundEvent> {
         match kind {
             MessageKind::Donation | MessageKind::Membership => Some(SoundEvent::Donation),
+            MessageKind::Verified => Some(SoundEvent::Verified),
             MessageKind::Moderator | MessageKind::Owner => Some(SoundEvent::Moderator),
             MessageKind::Chat | MessageKind::Mention | MessageKind::Reply => {
                 Some(SoundEvent::Chat)
@@ -254,6 +255,10 @@ mod tests {
         assert_eq!(
             SoundEvent::for_kind(MessageKind::Mention),
             Some(SoundEvent::Chat)
+        );
+        assert_eq!(
+            SoundEvent::for_kind(MessageKind::Verified),
+            Some(SoundEvent::Verified)
         );
         assert_eq!(SoundEvent::for_kind(MessageKind::System), None);
     }

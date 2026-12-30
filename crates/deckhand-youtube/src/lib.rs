@@ -39,6 +39,8 @@ const MAX_SEEN_IDS: usize = 5000;
 /// Refetch the live chat page after this many failed polls in a row.
 /// A stale continuation token is the usual cause.
 const REBOOTSTRAP_AFTER_FAILURES: u32 = 3;
+/// Chat sent this long before joining is still worth hearing.
+const JUST_BEFORE_JOINING_SECS: u64 = 30;
 
 /// One thing that happened in chat, or to the connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +215,9 @@ pub struct YouTubeChat {
     backoff: Backoff,
     failures: u32,
     ended: bool,
+    /// When we joined, until the first poll has been answered. YouTube puts
+    /// old chat in that answer too, hours old if the stream is quiet.
+    joining_at_secs: Option<u64>,
     seen_ids: HashSet<String>,
     seen_order: VecDeque<String>,
 }
@@ -236,6 +241,7 @@ impl YouTubeChat {
             backoff: Backoff::default(),
             failures: 0,
             ended: false,
+            joining_at_secs: Some(now_secs()),
             seen_ids: HashSet::new(),
             seen_order: VecDeque::new(),
         };
@@ -309,9 +315,12 @@ impl YouTubeChat {
                 if let Some(interval) = batch.poll_interval {
                     self.poll_interval = interval;
                 }
+                let joining = self.joining_at_secs.take();
                 let mut events = Vec::new();
                 for event in batch.events {
-                    if self.remember(&event) {
+                    let backlog = !self.options.include_initial_messages
+                        && joining.is_some_and(|at| is_from_before(&event, at));
+                    if self.remember(&event) && !backlog {
                         events.push(event);
                     }
                 }
@@ -403,6 +412,12 @@ impl YouTubeChat {
         }
         true
     }
+}
+
+/// Whether this is chat from well before joining.
+fn is_from_before(event: &ChatEvent, joined_at_secs: u64) -> bool {
+    matches!(event, ChatEvent::Message(message)
+        if message.timestamp_secs + JUST_BEFORE_JOINING_SECS < joined_at_secs)
 }
 
 fn fetch_page(agent: &ureq::Agent, video_id: &str, mode: ChatMode) -> Result<PageData, Error> {
@@ -509,6 +524,24 @@ mod tests {
         assert_eq!(backoff.next_delay(), Duration::from_secs(60));
         backoff.reset();
         assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_chat_from_well_before_joining_is_backlog() {
+        let sent_at = |secs| {
+            ChatEvent::Message(Message::new(
+                "1",
+                deckhand_core::Source::YouTube,
+                "Viewer",
+                "hello",
+                deckhand_core::MessageKind::Chat,
+                secs,
+            ))
+        };
+        assert!(is_from_before(&sent_at(1000), 4600), "an hour old");
+        assert!(!is_from_before(&sent_at(4590), 4600), "ten seconds old");
+        assert!(!is_from_before(&sent_at(4700), 4600), "after joining");
+        assert!(!is_from_before(&ChatEvent::Ended, 4600));
     }
 
     #[test]

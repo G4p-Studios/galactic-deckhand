@@ -505,7 +505,7 @@ fn author_name(renderer: &Value) -> Option<String> {
 
 fn badge_kind(renderer: &Value) -> Option<MessageKind> {
     let badges = renderer.get("authorBadges")?.as_array()?;
-    let mut moderator = false;
+    let mut kind = None;
     for badge in badges {
         let Some(badge) = badge.get("liveChatAuthorBadgeRenderer") else {
             continue;
@@ -524,14 +524,12 @@ fn badge_kind(renderer: &Value) -> Option<MessageKind> {
             return Some(MessageKind::Owner);
         }
         if icon == "MODERATOR" || tooltip == "moderator" {
-            moderator = true;
+            kind = Some(MessageKind::Moderator);
+        } else if kind.is_none() && (icon.starts_with("VERIFIED") || tooltip == "verified") {
+            kind = Some(MessageKind::Verified);
         }
     }
-    if moderator {
-        Some(MessageKind::Moderator)
-    } else {
-        None
-    }
+    kind
 }
 
 fn item_id(renderer: &Value, author: &str, text: &str) -> String {

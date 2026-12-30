@@ -83,6 +83,28 @@ fn text_messages_badges_and_emoji() {
 }
 
 #[test]
+fn verified_badge_is_known_and_a_moderator_stays_a_moderator() {
+    let badge = |icon: &str| {
+        serde_json::json!({ "liveChatAuthorBadgeRenderer": { "icon": { "iconType": icon } } })
+    };
+    let kind = |badges: Vec<serde_json::Value>| {
+        let action = serde_json::json!({ "addChatItemAction": { "item": {
+            "liveChatTextMessageRenderer": {
+                "id": "1",
+                "authorName": { "simpleText": "Someone" },
+                "message": { "runs": [{ "text": "hello" }] },
+                "authorBadges": badges,
+            },
+        } } });
+        let (events, _) = parse_actions(&[action], NOW);
+        messages(&events)[0].kind
+    };
+    assert_eq!(kind(vec![badge("VERIFIED")]), MessageKind::Verified);
+    assert_eq!(kind(vec![badge("VERIFIED"), badge("MODERATOR")]), MessageKind::Moderator);
+    assert_eq!(kind(vec![badge("MODERATOR"), badge("VERIFIED")]), MessageKind::Moderator);
+}
+
+#[test]
 fn paid_messages_and_memberships() {
     let batch = parse_poll_response(&fixture("paid"), NOW).unwrap();
     assert_eq!(batch.continuation.as_deref(), Some("NEXT_TOKEN_2"));

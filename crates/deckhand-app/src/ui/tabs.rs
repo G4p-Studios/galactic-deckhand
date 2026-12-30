@@ -75,7 +75,7 @@ pub fn log(form: &Form, settings: &Settings) -> QuietList<usize> {
             app.notify("Log cleared");
         });
     });
-    let save = form.check("&Save a log file when the stream ends", settings.save_log);
+    let save = form.check("&Save a log file when I stop reading chat", settings.save_log);
     save.on_toggled(move |_| {
         with_app(|app| app.change(|settings| settings.save_log = save.get_value()));
     });

@@ -12,7 +12,7 @@
 //!   [`OverlayServer::clear`] and the subtitle disappears.
 //! - `/dashboard` is the phone command dashboard, like the one Liam
 //!   mentioned on 30 November 2026. Big buttons: stop talking, check
-//!   in, talk, end stream. Pressing one posts to `/command`, and the
+//!   in, talk, stop reading chat. Pressing one posts to `/command`, and the
 //!   app receives a [`DashboardCommand`] on the channel from
 //!   [`OverlayServer::commands`]. The dashboard never acts on its own;
 //!   the app decides what each command does.
@@ -72,7 +72,7 @@ impl DashboardCommand {
             Self::StopTalking => "Stop talking",
             Self::CheckIn => "Check in",
             Self::Talk => "Talk to Deckhand",
-            Self::EndStream => "End stream",
+            Self::EndStream => "Stop reading chat",
         }
     }
 }
@@ -285,7 +285,7 @@ pub fn dashboard_page() -> String {
 <button data-command="stop">Stop talking</button>
 <button data-command="check-in">Check in</button>
 <button data-command="talk">Talk to Deckhand</button>
-<button data-command="end-stream">End stream</button>
+<button data-command="end-stream">Stop reading chat</button>
 <p id="result" role="status" aria-live="polite"></p>
 <script>
   const result = document.getElementById('result');

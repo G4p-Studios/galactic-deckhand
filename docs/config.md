@@ -55,8 +55,9 @@ Live operation, minimal settings:
 
 - Stream title and source status list: YouTube, Mastodon, AudioPub,
   each connected, connecting, or off, in words.
-- Unified chat list, display names not handles, source labelled.
-- Buttons with shortcuts: end stream, check in, talk to Deckhand,
+- Unified chat list, display names not handles, source named when
+  there are several.
+- Buttons with shortcuts: start or stop reading chat, check in, talk to Deckhand,
   stop talking.
 - Speak text field: type it, Deckhand says it exactly as written.
 - Talk to Deckhand, also Ctrl+T and a global hotkey set with File,
@@ -75,7 +76,7 @@ Live operation, minimal settings:
 
 - List of everything Deckhand said this stream, newest last.
 - Clear log button.
-- Save log on stream end checkbox, default on.
+- Save log when reading stops checkbox, default on.
 - Log folder shown in words, with an open folder button.
 
 ### Mix

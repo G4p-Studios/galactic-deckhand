@@ -548,7 +548,7 @@ pub fn mastodon(app: &App) {
     }
     app.change(|settings| settings.mastodon_server = typed);
     let what = if app.stream.borrow().is_some() {
-        "Mastodon account, for the next stream,"
+        "Mastodon account, for the next time you start reading chat,"
     } else {
         "Mastodon account"
     };

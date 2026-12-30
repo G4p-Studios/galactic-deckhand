@@ -37,8 +37,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use wxdragon::prelude::*;
 
-const START: &str = "&Start stream";
-const END: &str = "&End stream";
+const START: &str = "&Start reading chat";
+const END: &str = "&Stop reading chat";
 const TALK: &str = "Tal&k to Deckhand";
 const FINISH_TALKING: &str = "Finish tal&king";
 const TICK_MS: i32 = 50;
@@ -341,7 +341,9 @@ impl App {
 
         // Anything still being said belongs to before the stream.
         self.silence();
-        *self.session.borrow_mut() = Session::new(&self.settings.borrow(), now_secs());
+        let mut session = Session::new(&self.settings.borrow(), now_secs());
+        session.name_sources = !link.is_empty() && mastodon.is_some();
+        *self.session.borrow_mut() = session;
         self.no_summary_before.set(0);
         self.show_chat();
         self.show_spoken();
@@ -370,16 +372,21 @@ impl App {
         self.w.main.start.set_label(END);
         self.sound(SoundEvent::Start);
         let names: Vec<&str> = connecting.iter().map(|name| name.label()).collect();
-        self.notify(&format!("Stream started. Connecting to {}.", names.join(" and ")));
-        if self.settings.borrow().reading_mode != ReadingMode::EveryMessage && !self.can_think.get()
+        self.notify(&format!("Connecting to {}.", names.join(" and ")));
+        // Reading chat needs no key, so only someone who'd hear nothing is told.
+        if self.settings.borrow().reading_mode == ReadingMode::SummariesOnly
+            && !self.can_think.get()
         {
-            self.notify(&format!("There won't be any summaries. {}", self.brain_needs()));
+            self.problem(&format!(
+                "Nothing will be read aloud. {} Or set Read aloud to Every message, which is free.",
+                self.brain_needs()
+            ));
         }
     }
 
     fn end_stream(&self) {
         let Some(stop) = self.stream.borrow_mut().take() else {
-            return self.notify("There's no stream running");
+            return self.notify("Deckhand isn't reading any chat");
         };
         stop.store(true, Ordering::Relaxed);
         // Events already on their way are for a stream that's over.
@@ -392,15 +399,17 @@ impl App {
         self.sound(SoundEvent::Stop);
         let log = std::mem::take(&mut self.session.borrow_mut().log);
         if !self.settings.borrow().save_log || log.is_empty() {
-            return self.notify("Stream ended.");
+            return self.notify("Stopped reading chat.");
         }
         let path = log_folder().join(format!("{}.txt", file_stamp()));
         let saved = std::fs::create_dir_all(log_folder())
             .and_then(|()| std::fs::write(&path, log.join("\r\n") + "\r\n"));
         match saved {
-            Ok(()) => self.notify("Stream ended. The log is saved."),
+            Ok(()) => self.notify("Stopped reading chat. The log is saved."),
             Err(error) => {
-                self.problem(&format!("Stream ended, but the log couldn't be saved: {error}"));
+                self.problem(&format!(
+                    "Stopped reading chat, but the log couldn't be saved: {error}"
+                ));
             }
         }
     }
@@ -1059,7 +1068,7 @@ fn menu_bar() -> MenuBar {
         .append_item(ID_EXIT, "E&xit\tAlt+F4", "")
         .build();
     let deckhand = Menu::builder()
-        .append_item(ID_START, "&Start or end stream\tCtrl+E", "")
+        .append_item(ID_START, "&Start or stop reading chat\tCtrl+E", "")
         .append_item(ID_TALK, "Tal&k to Deckhand\tCtrl+T", "")
         .append_item(ID_CHECK_IN, "&Check in\tCtrl+K", "")
         .append_item(ID_STOP, "S&top talking\tCtrl+.", "")

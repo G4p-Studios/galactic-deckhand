@@ -35,6 +35,8 @@ impl Source {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MessageKind {
     Chat,
+    /// Ordinary chat from someone the source marks as verified.
+    Verified,
     Donation,
     Membership,
     Moderator,
@@ -63,7 +65,7 @@ impl MessageKind {
             }
             // Someone talking directly to the streamer beats general chat.
             MessageKind::Mention | MessageKind::Reply => Priority::High,
-            MessageKind::Chat => Priority::Normal,
+            MessageKind::Chat | MessageKind::Verified => Priority::Normal,
             MessageKind::System => Priority::Low,
         }
     }
@@ -113,6 +115,12 @@ impl Message {
     /// The line as it should be spoken and subtitled. Content first,
     /// classification after, nothing said twice.
     pub fn spoken_text(&self) -> String {
+        self.line(true)
+    }
+
+    /// The line, naming where ordinary chat came from only if asked to. With
+    /// one source, hearing its name every time is noise.
+    pub fn line(&self, name_source: bool) -> String {
         match self.kind {
             MessageKind::System | MessageKind::Donation if self.author.is_empty() => {
                 self.text.clone()
@@ -130,7 +138,10 @@ impl Message {
             MessageKind::Membership => format!("{} just became a member. {}", self.author, self.text)
                 .trim_end()
                 .to_string(),
-            _ => format!("{} on {}: {}", self.author, self.source.label(), self.text),
+            _ if name_source => {
+                format!("{} on {}: {}", self.author, self.source.label(), self.text)
+            }
+            _ => format!("{}: {}", self.author, self.text),
         }
     }
 }

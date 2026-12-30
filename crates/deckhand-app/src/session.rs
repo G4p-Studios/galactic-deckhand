@@ -22,6 +22,8 @@ pub struct Session {
     pub rules: StandingRules,
     reading: ReadingMode,
     catch_up_secs: u64,
+    /// Whether to say where each message is from, as there are several places.
+    pub name_sources: bool,
     /// Queued messages, by id, in case they end up missed.
     waiting: HashMap<String, Message>,
     recent: Vec<Message>,
@@ -68,7 +70,7 @@ impl Session {
 
     /// Takes in a message from any source.
     pub fn ingest(&mut self, message: Message, now: u64) {
-        let line = message.spoken_text();
+        let line = message.line(self.name_sources);
         let cleaned = match self.filters.apply(&message) {
             FilterOutcome::BlockedUser | FilterOutcome::BlockedWord(_) => {
                 self.log(&format!("Blocked: {line}"));
@@ -91,7 +93,9 @@ impl Session {
             self.missed.add(cleaned);
         } else {
             self.waiting.insert(cleaned.id.clone(), cleaned.clone());
-            self.queue.enqueue_message(&cleaned, now);
+            let mut line = SpokenLine::from_message(&cleaned, now);
+            line.text = cleaned.line(self.name_sources);
+            self.queue.enqueue(line);
             self.collect_dropped();
         }
     }
@@ -173,11 +177,20 @@ mod tests {
     fn a_message_is_shown_spoken_and_not_missed() {
         let mut session = session(|_| {});
         session.ingest(chat("1", "hello", 1000), 1000);
-        assert_eq!(session.chat[0].1, "Viewer on YouTube: hello");
-        assert_eq!(session.next_line(1000).unwrap().text, "Viewer on YouTube: hello");
+        assert_eq!(session.chat[0].1, "Viewer: hello");
+        assert_eq!(session.next_line(1000).unwrap().text, "Viewer: hello");
         assert_eq!(session.spoken.len(), 1);
         assert_eq!(session.missed.pending_len(), 0);
         assert!(session.next_line(1000).is_none());
+    }
+
+    #[test]
+    fn the_source_is_named_when_there_are_several() {
+        let mut session = session(|_| {});
+        session.name_sources = true;
+        session.ingest(chat("1", "hello", 1000), 1000);
+        assert_eq!(session.chat[0].1, "Viewer on YouTube: hello");
+        assert_eq!(session.next_line(1000).unwrap().text, "Viewer on YouTube: hello");
     }
 
     #[test]

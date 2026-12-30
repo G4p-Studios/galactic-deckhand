@@ -50,7 +50,7 @@ Rust workspace. Planned crates:
   only, bold white outlined text bottom centre, size and placement
   adjustable by query parameter, updates pushed over server-sent
   events, clears when the line ends. `/dashboard` is the phone
-  command dashboard: stop talking, check in, talk, end stream
+  command dashboard: stop talking, check in, talk, stop reading chat
   buttons, delivered to the app as events. Binds loopback by
   default and has no authentication yet, so non-loopback use must
   wait for that.
@@ -91,7 +91,7 @@ Rust workspace. Planned crates:
   `deckhand`. WxDragon tabbed window, same toolkit as Pubseed,
   inspired by the LBot layout: Main, Log, Mix, Rules, Devices, Usage.
   Unified cross-source list in the middle, display names not raw
-  handles, source labelled on every line. Speaks with a Windows voice,
+  handles, source named on each line when there are several. Speaks with a Windows voice,
   which needs no key, the streamer's screen reader, or a service's
   voice, on the streamer's playback
   device and optionally on a second one for OBS. Settings are in
