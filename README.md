@@ -18,10 +18,11 @@ Core, YouTube source, subtitles overlay with phone dashboard, sound
 pack wiring, Mastodon source, provider traits with an OpenAI
 compatible implementation, and a console demo built and tested,
 30 December 2026. The YouTube source was tested against a real live
-stream. The app window is built, with real playback, but isn't done
-until Alex has checked it in NVDA. That order is deliberate: the
-speech queue discipline is the heart of the thing, and it was proven
-before any window existed. Configuration design is in `docs/config.md`.
+stream. The app window is done, with real playback, and Alex checked
+it in NVDA on 30 December 2026. Voice input is built and waiting for
+the same check. That order is deliberate: the speech queue discipline
+is the heart of the thing, and it was proven before any window
+existed. Configuration design is in `docs/config.md`.
 
 ## Design
 
@@ -84,15 +85,22 @@ Rust workspace. Planned crates:
   offline with synthetic chat. Provider key comes from the
   `DECKHAND_API_KEY` environment variable in the demo only; the app
   will use Windows Credential Manager, see `docs/config.md`.
-- `deckhand-app`, built, waiting for Alex's NVDA check. The program is
+- `deckhand-app`, done, and checked in NVDA by Alex. The program is
   `deckhand`. WxDragon tabbed window, same toolkit as Pubseed,
   inspired by the LBot layout: Main, Log, Mix, Rules, Devices, Usage.
   Unified cross-source list in the middle, display names not raw
   handles, source labelled on every line. Speaks with a Windows voice,
   which needs no key, or the AI provider's, on the streamer's playback
   device and optionally on a second one for OBS. Settings are in
-  `%APPDATA%\Galactic Deckhand`, secrets in Credential Manager. No
-  voice input, guest microphone or audio recording yet.
+  `%APPDATA%\Galactic Deckhand`, secrets in Credential Manager.
+  Talk to Deckhand with Ctrl+T, the dashboard, or a global hotkey,
+  Ctrl+Alt+Shift+D to start with: press once to talk and again to
+  send. The microphone is only open in between, for a minute at most.
+  Whisper turns the recording into words on this PC, free and without
+  sending it anywhere, once its model is downloaded; the AI provider
+  can do it instead, chosen with File, Speech to text. Answering still
+  needs the AI provider. No guest microphone, always-on listening or
+  audio recording yet.
 
 Key ideas:
 
@@ -134,13 +142,13 @@ before classification, words rather than symbols, nothing said twice.
 1. Core message model and speech queue with tests. Done.
 2. InnerTube chat source, tested against a real live stream, reconnect
    and dedupe. Done.
-3. WxDragon tabbed window. Built. NVDA test by Alex before calling it
-   done.
+3. WxDragon tabbed window. Done, NVDA tested by Alex.
 4. Subtitles overlay page for OBS, then phone command dashboard. Done.
 5. Mastodon source, filters, sound packs. Done, except AudioPub.
 6. Summaries and voice input, one provider each, snark level setting.
    Provider traits, OpenAI compatible implementation and console
-   demo done, and real playback; voice input remains.
+   demo done, and real playback. Voice input built, waiting for
+   Alex's NVDA check.
 7. Installer and release, same pattern as Pubseed.
 8. Stream control module, and Discord, TeamTalk, Telegram via
    Galactic API, only after the above is stable.
@@ -172,9 +180,13 @@ cargo run -p deckhand-app
 Building it needs what Pubseed needs: Visual Studio's C++ tools, LLVM,
 Ninja, and CMake 4.2 or later. If another CMake comes first on your
 PATH, set the `CMAKE` environment variable to the right `cmake.exe`.
-The first build compiles wxWidgets, so it takes a while.
+The first build compiles wxWidgets and whisper.cpp, so it takes a while.
+Build from inside the repository, so that `.cargo/config.toml` keeps
+Whisper from being built for your processor alone.
 
-A few tests need the internet, to prove that secure connections work:
+A few tests need the internet, to prove that secure connections work,
+and one needs a downloaded speech model and a recording to try it on,
+named by the `DECKHAND_TEST_WAV` environment variable:
 
 ```
 cargo test -- --ignored

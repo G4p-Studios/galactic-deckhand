@@ -164,28 +164,8 @@ fn speak_with_windows(voice: &ISpVoice, rate: i32, text: &str) -> Result<Vec<u8>
             .Read(samples.as_mut_ptr().cast(), length as u32, Some(&mut read))
             .ok()?;
         samples.truncate(read as usize);
-        Ok(wav(&samples))
+        Ok(crate::audio::wav(&samples, SAMPLE_RATE))
     }
-}
-
-/// Puts a WAV header on 16-bit mono samples.
-fn wav(samples: &[u8]) -> Vec<u8> {
-    let size = samples.len() as u32;
-    let mut file = Vec::with_capacity(44 + samples.len());
-    file.extend(b"RIFF");
-    file.extend((36 + size).to_le_bytes());
-    file.extend(b"WAVEfmt ");
-    file.extend(16u32.to_le_bytes());
-    file.extend(1u16.to_le_bytes());
-    file.extend(1u16.to_le_bytes());
-    file.extend(SAMPLE_RATE.to_le_bytes());
-    file.extend((SAMPLE_RATE * 2).to_le_bytes());
-    file.extend(2u16.to_le_bytes());
-    file.extend(16u16.to_le_bytes());
-    file.extend(b"data");
-    file.extend(size.to_le_bytes());
-    file.extend(samples);
-    file
 }
 
 #[cfg(test)]

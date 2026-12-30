@@ -47,6 +47,15 @@ pub enum VoiceEngine {
     Provider,
 }
 
+/// What turns the streamer's speech into words.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum Transcriber {
+    /// Whisper, which is free and needs its model downloaded.
+    #[default]
+    ThisPc,
+    Provider,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -77,9 +86,18 @@ pub struct Settings {
     /// Empty for no separate stream output.
     pub stream_device: String,
     pub sound_pack: String,
+    /// Empty for the Windows default.
+    pub microphone: String,
+    /// The global hotkey for talking to Deckhand, or "none".
+    pub talk_hotkey: String,
 
     pub base_url: String,
     pub model: String,
+    pub transcriber: Transcriber,
+    /// Which of `whisper::MODELS` to use.
+    pub whisper_model: usize,
+    /// The AI provider's model for it.
+    pub transcription_model: String,
     pub input_cents_per_million: f64,
     pub output_cents_per_million: f64,
     pub summary_interval_secs: u64,
@@ -119,8 +137,13 @@ impl Default for Settings {
             playback_device: String::new(),
             stream_device: String::new(),
             sound_pack: "Default".into(),
+            microphone: String::new(),
+            talk_hotkey: "Ctrl+Alt+Shift+D".into(),
             base_url: provider.base_url,
             model: provider.model,
+            transcriber: Transcriber::default(),
+            whisper_model: 0,
+            transcription_model: provider.transcription_model,
             input_cents_per_million: 0.0,
             output_cents_per_million: 0.0,
             summary_interval_secs: 300,

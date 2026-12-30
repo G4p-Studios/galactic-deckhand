@@ -10,7 +10,7 @@ use std::path::Path;
 
 /// The name Windows shows, such as "Speakers (USB Audio)". The short name alone
 /// could be the same for two devices.
-fn device_name(device: &Device) -> Option<String> {
+pub fn device_name(device: &Device) -> Option<String> {
     let description = device.description().ok()?;
     let full = description.extended().first().map(String::as_str);
     Some(full.unwrap_or(description.name()).to_string())
@@ -148,6 +148,26 @@ impl Audio {
             }
         }
     }
+}
+
+/// Puts a WAV header on 16-bit mono samples.
+pub fn wav(samples: &[u8], rate: u32) -> Vec<u8> {
+    let size = samples.len() as u32;
+    let mut file = Vec::with_capacity(44 + samples.len());
+    file.extend(b"RIFF");
+    file.extend((36 + size).to_le_bytes());
+    file.extend(b"WAVEfmt ");
+    file.extend(16u32.to_le_bytes());
+    file.extend(1u16.to_le_bytes());
+    file.extend(1u16.to_le_bytes());
+    file.extend(rate.to_le_bytes());
+    file.extend((rate * 2).to_le_bytes());
+    file.extend(2u16.to_le_bytes());
+    file.extend(16u16.to_le_bytes());
+    file.extend(b"data");
+    file.extend(size.to_le_bytes());
+    file.extend(samples);
+    file
 }
 
 #[cfg(test)]

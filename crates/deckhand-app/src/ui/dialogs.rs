@@ -3,7 +3,7 @@
 
 use super::form::Form;
 use super::*;
-use crate::settings::VoiceEngine;
+use crate::settings::{Transcriber, VoiceEngine};
 
 struct Asking {
     dialog: Dialog,
@@ -173,6 +173,61 @@ pub fn voice(app: &App) {
         app.problem("Voice saved, but it needs an API key. Add one with File, AI provider.");
     } else {
         saved(app, Ok(()), "Voice");
+    }
+}
+
+/// How what the streamer says is turned into words.
+pub fn speech_to_text(app: &App) {
+    let settings = app.settings.borrow().clone();
+    let asking = Asking::new(app, "Speech to text");
+    let form = &asking.form;
+    let transcriber = form.choice(
+        "Turn what you say into words with",
+        &["This PC, free and private", "The AI provider, for a small charge"],
+        (settings.transcriber == Transcriber::Provider) as usize,
+    );
+    let labels = MODELS.each_ref().map(|model| {
+        let state = if model.is_downloaded() { ", downloaded" } else { "" };
+        format!("{}{state}", model.label)
+    });
+    let labels = labels.each_ref().map(String::as_str);
+    let model = form.choice("Model on this PC, for English", &labels, settings.whisper_model);
+    let online = form.text(
+        "AI provider's model",
+        &settings.transcription_model,
+        TextCtrlStyle::Default,
+    );
+    if !asking.run(&transcriber) {
+        return;
+    }
+    let provider = transcriber.get_selection() == Some(1);
+    app.change(|settings| {
+        settings.transcriber =
+            if provider { Transcriber::Provider } else { Transcriber::ThisPc };
+        settings.whisper_model = model.get_selection().unwrap_or(0) as usize;
+        settings.transcription_model = online.get_value().trim().to_string();
+    });
+    saved(app, Ok(()), "Speech to text");
+    if !provider && !app.whisper_model().is_downloaded() {
+        offer_download(app);
+    }
+}
+
+/// Asks before downloading the model that's chosen.
+pub fn offer_download(app: &App) {
+    if app.downloading.get() {
+        return app.notify("The speech model is still downloading");
+    }
+    let question = format!(
+        "Turning what you say into words on this PC needs a speech model, which is a {} \
+         megabyte download from Hugging Face. Download it now?",
+        app.whisper_model().megabytes
+    );
+    let dialog = MessageDialog::builder(&app.w.frame, &question, "Speech model")
+        .with_style(MessageDialogStyle::YesNo | MessageDialogStyle::IconQuestion)
+        .build();
+    if dialog.show_modal() == ID_YES {
+        app.download_model();
     }
 }
 

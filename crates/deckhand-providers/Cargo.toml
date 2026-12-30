@@ -15,4 +15,5 @@ ureq = { version = "3", default-features = false, features = [
     "native-tls",
     "gzip",
     "json",
+    "multipart",
 ] }

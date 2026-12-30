@@ -6,12 +6,14 @@
 mod acc;
 mod audio;
 mod clock;
+mod microphone;
 mod session;
 mod settings;
 mod sources;
 mod speech;
 mod ui;
 mod voice;
+mod whisper;
 
 fn main() {
     let _ = wxdragon::main(|_| {

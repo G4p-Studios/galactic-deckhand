@@ -1,0 +1,5 @@
+# Whisper is otherwise built for the processor of the PC that builds it, and
+# would crash on others. This needs AVX2, which nearly every PC since 2013 has,
+# and `whisper.rs` checks for it.
+[env]
+GGML_NATIVE = "OFF"

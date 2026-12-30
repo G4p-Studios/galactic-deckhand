@@ -13,6 +13,7 @@ pub struct MainTab {
     pub sources: QuietList<&'static str>,
     pub chat: QuietList<String>,
     pub text: TextCtrl,
+    pub talk: Button,
 }
 
 pub fn main(form: &Form, settings: &Settings) -> MainTab {
@@ -30,8 +31,9 @@ pub fn main(form: &Form, settings: &Settings) -> MainTab {
 
     let text = form.text("Speak text", "", TextCtrlStyle::ProcessEnter);
     text.on_text_enter(|_| with_app(App::speak_text));
-    let [speak, ask, check_in, stop] =
-        form.buttons(["S&peak", "&Ask Deckhand", "&Check in", "S&top talking"]);
+    let [speak, ask, talk, check_in, stop] =
+        form.buttons(["S&peak", "&Ask Deckhand", TALK, "&Check in", "S&top talking"]);
+    talk.on_click(|_| with_app(App::talk));
     speak.on_click(|_| with_app(App::speak_text));
     ask.on_click(|_| with_app(App::ask));
     check_in.on_click(|_| with_app(|app| app.summarise(true)));
@@ -59,7 +61,7 @@ pub fn main(form: &Form, settings: &Settings) -> MainTab {
         };
         with_app(|app| app.change(|settings| settings.snark = level));
     });
-    MainTab { link, start, sources, chat, text }
+    MainTab { link, start, sources, chat, text, talk }
 }
 
 pub fn log(form: &Form, settings: &Settings) -> QuietList<usize> {
@@ -327,6 +329,7 @@ const NO_DEVICE: &str = "None, OBS captures my playback device";
 pub struct DevicesTab {
     pub playback: Choice,
     stream: Choice,
+    microphone: Choice,
     pack: Choice,
     about_pack: TextCtrl,
 }
@@ -334,6 +337,7 @@ pub struct DevicesTab {
 pub fn devices(form: &Form, settings: &Settings) -> DevicesTab {
     let playback = form.choice("Your playback device", &[], 0);
     let stream = form.choice("Stream output, for OBS to capture Deckhand on its own", &[], 0);
+    let microphone = form.choice("Microphone for talking to Deckhand", &[], 0);
     let pack = form.choice("Sound pack", &[], 0);
     let about_pack = form.text("About this sound pack", "", TextCtrlStyle::ReadOnly);
     pack.on_selection_changed(move |_| describe_pack(&pack, &about_pack));
@@ -347,6 +351,7 @@ pub fn devices(form: &Form, settings: &Settings) -> DevicesTab {
             app.change(|settings| {
                 settings.playback_device = chosen(&tab.playback, DEFAULT_DEVICE);
                 settings.stream_device = chosen(&tab.stream, NO_DEVICE);
+                settings.microphone = chosen(&tab.microphone, DEFAULT_DEVICE);
                 settings.sound_pack = chosen(&tab.pack, "");
             });
             app.open_audio(true);
@@ -356,19 +361,29 @@ pub fn devices(form: &Form, settings: &Settings) -> DevicesTab {
         with_app(|app| {
             let tab = &app.w.devices;
             let current = |choice: &Choice| choice.get_string_selection().unwrap_or_default();
-            tab.fill(&current(&tab.playback), &current(&tab.stream), &current(&tab.pack));
+            tab.fill(
+                &current(&tab.playback),
+                &current(&tab.stream),
+                &current(&tab.microphone),
+                &current(&tab.pack),
+            );
             app.notify("Devices refreshed");
         });
     });
-    let tab = DevicesTab { playback, stream, pack, about_pack };
-    tab.fill(&settings.playback_device, &settings.stream_device, &settings.sound_pack);
+    let tab = DevicesTab { playback, stream, microphone, pack, about_pack };
+    tab.fill(
+        &settings.playback_device,
+        &settings.stream_device,
+        &settings.microphone,
+        &settings.sound_pack,
+    );
     tab
 }
 
 impl DevicesTab {
     /// Lists what's there now. Something chosen that's gone stays listed, so
     /// that it isn't quietly swapped for something else.
-    fn fill(&self, playback: &str, stream: &str, pack: &str) {
+    fn fill(&self, playback: &str, stream: &str, microphone: &str, pack: &str) {
         let names = crate::audio::output_devices();
         let fill = |choice: &Choice, first: Option<&str>, names: &[String], chosen: &str| {
             let mut all: Vec<&str> = first.into_iter().collect();
@@ -385,6 +400,8 @@ impl DevicesTab {
         };
         fill(&self.playback, Some(DEFAULT_DEVICE), &names, playback);
         fill(&self.stream, Some(NO_DEVICE), &names, stream);
+        let microphones = crate::microphone::names();
+        fill(&self.microphone, Some(DEFAULT_DEVICE), &microphones, microphone);
         fill(&self.pack, None, &sound_packs(), pack);
         describe_pack(&self.pack, &self.about_pack);
     }

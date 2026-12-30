@@ -3,20 +3,23 @@
 
 mod dialogs;
 mod form;
+mod hotkey;
 mod tabs;
 
 use crate::audio::Audio;
 use crate::clock::{file_stamp, now_secs};
+use crate::microphone::{self, Heard};
 use crate::session::Session;
-use crate::settings::{self, ReadingMode, Secret, Settings, VoiceEngine};
+use crate::settings::{self, ReadingMode, Secret, Settings, Transcriber, VoiceEngine};
 use crate::sources::{self, SourceEvent, SourceName};
 use crate::speech;
 use crate::voice::{self, Speech, Voice};
+use crate::whisper::{self, MODELS, Model};
 use deckhand_core::{Message, Priority, SpokenLine, UsageTracker};
 use deckhand_overlay::{DashboardCommand, OverlayServer};
 use deckhand_providers::{
     ApiKey, BrainProvider, Completion, OpenAiCompatible, OpenAiConfig, Pricing, ProviderError,
-    Purpose, record_completion,
+    Purpose, TranscribeProvider, record_completion,
 };
 use deckhand_sounds::{SoundEvent, SoundPack};
 use form::Form;
@@ -32,6 +35,8 @@ use wxdragon::prelude::*;
 
 const START: &str = "&Start stream";
 const END: &str = "&End stream";
+const TALK: &str = "Tal&k to Deckhand";
+const FINISH_TALKING: &str = "Finish tal&king";
 const TICK_MS: i32 = 50;
 /// How long to leave a provider alone after a summary fails.
 const RETRY_SUMMARY_SECS: u64 = 60;
@@ -40,9 +45,12 @@ const ID_PROVIDER: Id = 6001;
 const ID_VOICE: Id = 6002;
 const ID_MASTODON: Id = 6003;
 const ID_EXIT: Id = 6004;
+const ID_HOTKEY: Id = 6005;
+const ID_SPEECH_TO_TEXT: Id = 6006;
 const ID_START: Id = 6010;
 const ID_CHECK_IN: Id = 6011;
 const ID_STOP: Id = 6012;
+const ID_TALK: Id = 6013;
 const ID_TAB_FIRST: Id = 6020; // ..=6025
 
 /// What the worker threads send.
@@ -54,6 +62,15 @@ enum Event {
     /// A summary or answer, with the stream's number and the messages it was
     /// a summary of.
     Brain(u64, Purpose, Vec<Message>, Result<Completion, ProviderError>),
+    /// The global hotkey was pressed.
+    TalkKey,
+    /// From the microphone, with the question's number.
+    Microphone(u64, Heard),
+    /// What the streamer said, and how many minutes the provider charges for.
+    Question(Result<String, String>, f64),
+    /// How far through the speech model's download is, in percent.
+    Downloaded(u32),
+    DownloadOver(Result<(), String>),
 }
 
 /// What Deckhand's voice is doing.
@@ -98,6 +115,11 @@ pub struct App {
     stream_number: Cell<u64>,
     /// What each source is doing, in words.
     source_states: RefCell<[(SourceName, String); 2]>,
+    /// Set to close the microphone; `None` while it isn't open.
+    listening: RefCell<Option<Arc<AtomicBool>>>,
+    question_number: Cell<u64>,
+    /// Whether a speech model is being downloaded.
+    downloading: Cell<bool>,
     has_key: Cell<bool>,
     /// Whether a summary is being written.
     summarising: Cell<bool>,
@@ -430,6 +452,11 @@ impl App {
     }
 
     fn stop_talking(&self) {
+        if self.close_microphone() {
+            // Its recording is for a question that's been called off.
+            self.question_number.set(self.question_number.get() + 1);
+            return self.notify("Stopped listening. Nothing was sent.");
+        }
         let text = match self.silence() {
             0 => "Stopped".to_string(),
             1 => "Stopped. 1 waiting line cleared.".to_string(),
@@ -444,6 +471,7 @@ impl App {
             api_key: ApiKey::new(Secret::ProviderKey.read()?),
             base_url: settings.base_url.clone(),
             model: settings.model.clone(),
+            transcription_model: settings.transcription_model.clone(),
             tts_model: settings.speech_model.clone(),
             tts_voice: settings.speech_voice.clone(),
             pricing: Pricing {
@@ -456,6 +484,10 @@ impl App {
 
     /// Moves on to the next line once the last is over.
     fn keep_talking(&self) {
+        // Not over the streamer.
+        if self.listening.borrow().is_some() {
+            return;
+        }
         let over = match &*self.talking.borrow() {
             Talking::Nothing => false,
             Talking::Preparing(..) => return,
@@ -535,6 +567,147 @@ impl App {
                     self.problem(&error);
                 }
             }
+        }
+    }
+
+    // Being talked to.
+
+    fn whisper_model(&self) -> &'static Model {
+        MODELS.get(self.settings.borrow().whisper_model).unwrap_or(&MODELS[0])
+    }
+
+    fn download_model(&self) {
+        if self.downloading.replace(true) {
+            return;
+        }
+        self.notify("Downloading the speech model");
+        let model = self.whisper_model();
+        let send = self.send.clone();
+        std::thread::spawn(move || {
+            let result = model.download(|percent| {
+                let _ = send.send(Event::Downloaded(percent));
+            });
+            let _ = send.send(Event::DownloadOver(result));
+        });
+    }
+
+    fn downloaded(&self, percent: u32) {
+        let text = format!("Speech model {percent} percent downloaded");
+        // Every percent would be too much to listen to.
+        if percent % 25 == 0 && percent < 100 {
+            self.notify(&text);
+        } else {
+            self.w.status.set_status_text(&text, 0);
+        }
+    }
+
+    /// Opens the microphone, or closes it and sends what was said.
+    fn talk(&self) {
+        if self.listening.borrow().is_some() {
+            self.close_microphone();
+            return self.notify("Got it");
+        }
+        if !self.has_key.get() {
+            return self
+                .problem("Talking to Deckhand needs an API key. Add one with File, AI provider.");
+        }
+        if self.settings.borrow().transcriber == Transcriber::ThisPc {
+            if !whisper::supported() {
+                return self.problem(
+                    "This PC's processor is too old for speech to text. Choose the AI provider \
+                     with File, Speech to text.",
+                );
+            }
+            if !self.whisper_model().is_downloaded() {
+                return dialogs::offer_download(self);
+            }
+        }
+        // Only the line being spoken is cut off. The rest waits.
+        *self.talking.borrow_mut() = Talking::Nothing;
+        self.audio.borrow_mut().stop_talking();
+        self.session.borrow_mut().queue.interrupt_current();
+        if let Some(overlay) = &self.overlay {
+            overlay.clear();
+        }
+        let number = self.question_number.get() + 1;
+        self.question_number.set(number);
+        let stop = Arc::new(AtomicBool::new(false));
+        *self.listening.borrow_mut() = Some(stop.clone());
+        self.w.main.talk.set_label(FINISH_TALKING);
+        let send = self.send.clone();
+        microphone::listen(self.settings.borrow().microphone.clone(), stop, move |heard| {
+            let _ = send.send(Event::Microphone(number, heard));
+        });
+    }
+
+    /// Returns whether it was open.
+    fn close_microphone(&self) -> bool {
+        let Some(stop) = self.listening.borrow_mut().take() else {
+            return false;
+        };
+        stop.store(true, Ordering::Relaxed);
+        self.w.main.talk.set_label(TALK);
+        true
+    }
+
+    fn heard(&self, number: u64, heard: Heard) {
+        if number != self.question_number.get() {
+            return;
+        }
+        if let Heard::Listening = heard {
+            return self.notify("Listening");
+        }
+        // It may have stopped by itself.
+        self.close_microphone();
+        match heard {
+            Heard::Listening => {}
+            Heard::Nothing => self.problem(
+                "Deckhand didn't hear anything. Check the microphone on the Devices tab.",
+            ),
+            Heard::Failed(error) => self.problem(&format!("{error}.")),
+            Heard::Recording { samples, rate } => {
+                let Some(config) = self.provider_config() else { return };
+                let online = self.settings.borrow().transcriber == Transcriber::Provider;
+                let model = self.whisper_model();
+                let send = self.send.clone();
+                std::thread::spawn(move || {
+                    let (words, billed) = if online {
+                        let wav = microphone::to_wav(&samples, rate);
+                        let words = OpenAiCompatible::new(config).transcribe(&wav);
+                        let minutes = samples.len() as f64 / f64::from(rate) / 60.0;
+                        (words.map_err(|e| e.to_string()), minutes)
+                    } else {
+                        // Not kept loaded, so a game gets the memory back.
+                        let words = model.load().and_then(|m| m.transcribe(&samples, rate));
+                        (words, 0.0)
+                    };
+                    let _ = send.send(Event::Question(words, billed));
+                });
+            }
+        }
+    }
+
+    /// The streamer's words are back, so they can be answered.
+    fn question(&self, words: Result<String, String>, billed_minutes: f64) {
+        let words = match words {
+            Ok(words) => words,
+            Err(error) => {
+                return self.problem(&format!("Deckhand couldn't make out what you said: {error}."));
+            }
+        };
+        if billed_minutes > 0.0 {
+            self.usage.borrow_mut().record_transcription(billed_minutes);
+            self.show_usage();
+        }
+        if words.is_empty() {
+            return self.problem("Deckhand didn't catch any words.");
+        }
+        // Not read out, since they've only just said it.
+        let line = format!("You asked: {words}");
+        self.w.status.set_status_text(&line, 0);
+        self.session.borrow_mut().log(&line);
+        if let Some(config) = self.provider_config() {
+            self.think(Purpose::Answer, Vec::new(), config, words);
         }
     }
 
@@ -656,15 +829,24 @@ impl App {
                 Event::Brain(stream, purpose, batch, result) => {
                     self.thought(stream, purpose, batch, result);
                 }
+                Event::TalkKey => self.talk(),
+                Event::Microphone(number, heard) => self.heard(number, heard),
+                Event::Question(words, minutes) => self.question(words, minutes),
+                Event::Downloaded(percent) => self.downloaded(percent),
+                Event::DownloadOver(result) => {
+                    self.downloading.set(false);
+                    match result {
+                        Ok(()) => self.notify("The speech model is ready"),
+                        Err(error) => self.problem(&error),
+                    }
+                }
             }
         }
         while let Some(command) = self.dashboard.as_ref().and_then(|d| d.try_recv().ok()) {
             match command {
                 DashboardCommand::StopTalking => self.stop_talking(),
                 DashboardCommand::CheckIn => self.summarise(true),
-                DashboardCommand::Talk => {
-                    self.notify("Talking to Deckhand by voice isn't built yet");
-                }
+                DashboardCommand::Talk => self.talk(),
                 DashboardCommand::EndStream => self.end_stream(),
             }
         }
@@ -702,6 +884,9 @@ impl App {
             ID_PROVIDER => dialogs::provider(self),
             ID_VOICE => dialogs::voice(self),
             ID_MASTODON => dialogs::mastodon(self),
+            ID_SPEECH_TO_TEXT => dialogs::speech_to_text(self),
+            ID_HOTKEY => hotkey::edit(self),
+            ID_TALK => self.talk(),
             ID_EXIT => {
                 self.w.frame.close(false);
             }
@@ -721,12 +906,15 @@ fn menu_bar() -> MenuBar {
     let file = Menu::builder()
         .append_item(ID_PROVIDER, "&AI provider...", "")
         .append_item(ID_VOICE, "&Voice...", "")
+        .append_item(ID_SPEECH_TO_TEXT, "&Speech to text...", "")
         .append_item(ID_MASTODON, "&Mastodon account...", "")
+        .append_item(ID_HOTKEY, "&Global hotkey...", "")
         .append_separator()
         .append_item(ID_EXIT, "E&xit\tAlt+F4", "")
         .build();
     let deckhand = Menu::builder()
         .append_item(ID_START, "&Start or end stream\tCtrl+E", "")
+        .append_item(ID_TALK, "Tal&k to Deckhand\tCtrl+T", "")
         .append_item(ID_CHECK_IN, "&Check in\tCtrl+K", "")
         .append_item(ID_STOP, "S&top talking\tCtrl+.", "")
         .build();
@@ -804,6 +992,9 @@ pub fn build() {
             (SourceName::YouTube, "off".into()),
             (SourceName::Mastodon, "off".into()),
         ]),
+        listening: RefCell::new(None),
+        question_number: Cell::new(0),
+        downloading: Cell::new(false),
         has_key: Cell::new(Secret::ProviderKey.read().is_some()),
         summarising: Cell::new(false),
         no_summary_before: Cell::new(0),
@@ -826,6 +1017,8 @@ pub fn build() {
             if let Some(timer) = app.timer.borrow_mut().take() {
                 timer.stop();
             }
+            app.close_microphone();
+            hotkey::unregister();
             if app.stream.borrow().is_some() {
                 app.end_stream();
             }
@@ -845,6 +1038,7 @@ pub fn build() {
     frame.centre();
     app.w.main.link.set_focus();
     app.open_audio(false);
+    hotkey::register(&app);
     for notice in [settings_notice, overlay_problem].into_iter().flatten() {
         app.notify(&notice);
     }

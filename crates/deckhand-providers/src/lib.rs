@@ -170,6 +170,12 @@ pub trait TtsProvider: Send {
     fn name(&self) -> &str;
 }
 
+/// Speech to text, for talking to Deckhand.
+pub trait TranscribeProvider: Send {
+    /// The words in a WAV recording. Empty if there weren't any.
+    fn transcribe(&mut self, wav: &[u8]) -> Result<String, ProviderError>;
+}
+
 /// Wire a brain completion into the Usage tab numbers.
 pub fn record_completion(usage: &mut UsageTracker, purpose: Purpose, completion: &Completion) {
     usage.record_ai_call(
@@ -290,6 +296,8 @@ pub struct OpenAiConfig {
     pub tts_voice: String,
     /// Audio format to request, for example "mp3" or "wav".
     pub tts_format: String,
+    /// Speech to text model.
+    pub transcription_model: String,
     pub pricing: Pricing,
     pub timeout: Duration,
 }
@@ -303,6 +311,7 @@ impl Default for OpenAiConfig {
             tts_model: "gpt-4o-mini-tts".to_string(),
             tts_voice: "alloy".to_string(),
             tts_format: "mp3".to_string(),
+            transcription_model: "gpt-4o-mini-transcribe".to_string(),
             pricing: Pricing::default(),
             timeout: Duration::from_secs(60),
         }
@@ -319,6 +328,7 @@ impl fmt::Debug for OpenAiConfig {
             .field("tts_model", &self.tts_model)
             .field("tts_voice", &self.tts_voice)
             .field("tts_format", &self.tts_format)
+            .field("transcription_model", &self.transcription_model)
             .field("pricing", &self.pricing)
             .field("timeout", &self.timeout)
             .finish()
@@ -443,6 +453,43 @@ impl TtsProvider for OpenAiCompatible {
     fn name(&self) -> &str {
         "OpenAI compatible"
     }
+}
+
+impl TranscribeProvider for OpenAiCompatible {
+    fn transcribe(&mut self, wav: &[u8]) -> Result<String, ProviderError> {
+        use ureq::unversioned::multipart::{Form, Part};
+        self.require_key()?;
+        let recording = Part::bytes(wav)
+            .file_name("question.wav")
+            .mime_str("audio/wav")
+            .map_err(http_error)?;
+        let form = Form::new()
+            .text("model", &self.config.transcription_model)
+            .text("response_format", "json")
+            .part("file", recording);
+        let mut response = self
+            .agent
+            .post(&self.endpoint("audio/transcriptions"))
+            .header("Authorization", &format!("Bearer {}", self.config.api_key.expose()))
+            .send(form)
+            .map_err(http_error)?;
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| ProviderError::Http(e.to_string()))?;
+        parse_transcription_response(&text)
+    }
+}
+
+/// The words in a transcription response.
+pub fn parse_transcription_response(body: &str) -> Result<String, ProviderError> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| ProviderError::Malformed(format!("not JSON: {e}")))?;
+    value
+        .get("text")
+        .and_then(|text| text.as_str())
+        .map(|text| text.trim().to_string())
+        .ok_or_else(|| ProviderError::Malformed("no text in the transcription".to_string()))
 }
 
 /// Build the chat completions request body. Pure, so tests can check
@@ -836,6 +883,51 @@ mod tests {
     #[test]
     fn pricing_zero_means_unknown_not_invented() {
         assert_eq!(Pricing::default().cost_cents(10_000, 5_000), 0.0);
+    }
+
+    #[test]
+    fn a_recording_is_uploaded_and_its_words_come_back() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let request = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            // The body ends with the form's closing boundary.
+            while !request.ends_with(b"--\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0, "the upload stopped early");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let body = r#"{"text":" What did I miss? "}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let mut provider = OpenAiCompatible::new(OpenAiConfig {
+            base_url: format!("http://{address}/v1"),
+            api_key: ApiKey::new("test"),
+            ..OpenAiConfig::default()
+        });
+        assert_eq!(provider.transcribe(b"RIFF sound").unwrap(), "What did I miss?");
+        let request = request.join().unwrap();
+        assert!(request.starts_with("POST /v1/audio/transcriptions "), "{request}");
+        for part in ["name=\"model\"", "gpt-4o-mini-transcribe", "question.wav", "RIFF sound"] {
+            assert!(request.contains(part), "{part} missing from {request}");
+        }
+    }
+
+    #[test]
+    fn a_transcription_without_text_is_malformed() {
+        for body in ["nope", "{}"] {
+            let result = parse_transcription_response(body);
+            assert!(matches!(result, Err(ProviderError::Malformed(_))), "{body}");
+        }
     }
 
     #[test]

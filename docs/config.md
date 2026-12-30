@@ -53,7 +53,10 @@ Live operation, minimal settings:
 - Buttons with shortcuts: end stream, check in, talk to Deckhand,
   stop talking.
 - Speak text field: type it, Deckhand says it exactly as written.
-- Listening to microphone checkbox, for voice input.
+- Talk to Deckhand, also Ctrl+T and a global hotkey set with File,
+  Global hotkey: press to talk, press again to send.
+- Listening to microphone checkbox, for hands-free voice input. Not
+  built yet.
 - Guest microphone: named co-host, co-host narration checkbox.
 - Save Deckhand audio to recording folder checkbox, with folder
   picker.
@@ -131,6 +134,12 @@ One provider each to start, behind traits in `deckhand-providers`:
   model name, pricing. Key in Credential Manager. One endpoint
   covers OpenAI, Cloudflare Workers AI, and local servers such as
   Ollama or LM Studio.
+- Speech to text: this PC, with Whisper, or the OpenAI compatible
+  endpoint. Settings: which of the two, which Whisper model, and the
+  endpoint's model name. Whisper's models are only downloaded when the
+  user agrees, and are kept in
+  `%LOCALAPPDATA%\Galactic Deckhand\models`. If Whisper fails, Deckhand
+  says so; it never sends a recording online without being set to.
 - Voice provider: OpenAI compatible speech endpoint. Settings:
   speech model, voice name, audio format. Same key entry as the
   brain when the endpoint is the same.
