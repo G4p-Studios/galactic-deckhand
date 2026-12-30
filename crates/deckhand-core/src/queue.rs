@@ -257,6 +257,16 @@ impl SpeechQueue {
         self.dropped.len()
     }
 
+    /// Forget a message a moderator deleted, so it is never read out.
+    /// Its id stays seen. Returns whether it was waiting to be spoken.
+    pub fn remove_message(&mut self, message_id: &str) -> bool {
+        let is_it = |line: &SpokenLine| line.message_id.as_deref() == Some(message_id);
+        let before = self.lines.len();
+        self.lines.retain(|line| !is_it(line));
+        self.dropped.retain(|line| !is_it(line));
+        self.lines.len() < before
+    }
+
     /// Clear everything queued. Seen ids are kept, so a reconnect replay
     /// does not re-read chat. Returns how many lines were cleared.
     pub fn clear(&mut self) -> usize {
@@ -394,5 +404,22 @@ mod tests {
         q.enqueue_message(&chat("1", "hi", 0), 0);
         assert_eq!(q.clear(), 1);
         assert_eq!(q.enqueue_message(&chat("1", "hi", 0), 1), EnqueueOutcome::Duplicate);
+    }
+
+    #[test]
+    fn deleted_message_is_never_spoken_or_summarised() {
+        let message = |id: &str| {
+            Message::new(id, Source::YouTube, "Viewer", id, MessageKind::Chat, 0)
+        };
+        let mut queue = SpeechQueue::new(2);
+        for id in ["one", "two", "three"] {
+            queue.enqueue_message(&message(id), 0);
+        }
+        assert!(queue.remove_message("one"));
+        assert!(!queue.remove_message("three"), "dropped, so not waiting");
+        assert_eq!(queue.next_line().unwrap().message_id.as_deref(), Some("two"));
+        assert!(queue.next_line().is_none());
+        assert!(queue.drain_dropped().is_empty());
+        assert_eq!(queue.enqueue_message(&message("one"), 0), EnqueueOutcome::Duplicate);
     }
 }

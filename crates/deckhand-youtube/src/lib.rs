@@ -423,7 +423,11 @@ fn fetch_page(agent: &ureq::Agent, video_id: &str, mode: ChatMode) -> Result<Pag
 }
 
 fn build_agent() -> ureq::Agent {
-    let mut tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls);
+    // The certificates Windows trusts. Ureq's default is its own list, which
+    // Windows' TLS then fails to match, so nothing connects.
+    let mut tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier);
     // Respect SSL_CERT_FILE, the standard OpenSSL environment
     // variable. Corporate and filtering proxies that intercept TLS
     // publish their CA bundle this way; without it every connection
@@ -505,5 +509,13 @@ mod tests {
         assert_eq!(backoff.next_delay(), Duration::from_secs(60));
         backoff.reset();
         assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+    }
+
+    #[test]
+    #[ignore = "needs the internet"]
+    fn youtube_answers_over_https() {
+        // Not a live stream, so there's no chat, but the page loads.
+        let result = YouTubeChat::connect("jNQXAC9IVRw", ConnectOptions::default());
+        assert!(matches!(result, Err(Error::Page(_))), "{:?}", result.err());
     }
 }

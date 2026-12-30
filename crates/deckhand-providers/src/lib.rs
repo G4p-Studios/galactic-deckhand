@@ -524,7 +524,11 @@ fn http_error(error: ureq::Error) -> ProviderError {
 }
 
 fn build_agent(timeout: Duration) -> ureq::Agent {
-    let mut tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls);
+    // The certificates Windows trusts. Ureq's default is its own list, which
+    // Windows' TLS then fails to match, so nothing connects.
+    let mut tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier);
     // Same SSL_CERT_FILE respect as the YouTube source: filtered
     // networks publish their CA bundle this way.
     if let Some(roots) = roots_from_ssl_cert_file() {
@@ -832,5 +836,16 @@ mod tests {
     #[test]
     fn pricing_zero_means_unknown_not_invented() {
         assert_eq!(Pricing::default().cost_cents(10_000, 5_000), 0.0);
+    }
+
+    #[test]
+    #[ignore = "needs the internet"]
+    fn a_real_provider_refuses_a_wrong_key() {
+        let mut provider = OpenAiCompatible::new(OpenAiConfig {
+            api_key: ApiKey::new("not-a-key"),
+            ..OpenAiConfig::default()
+        });
+        let error = provider.synthesise("hello").unwrap_err();
+        assert_eq!(error, ProviderError::Rejected("HTTP 401 from provider".to_string()));
     }
 }

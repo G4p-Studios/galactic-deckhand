@@ -1,0 +1,45 @@
+[package]
+name = "deckhand-app"
+version = "0.1.0"
+edition = "2024"
+description = "Galactic Deckhand's window: chat, log, mix, rules, devices and usage in tabs, spoken aloud and subtitled."
+license = "MIT"
+
+[[bin]]
+name = "deckhand"
+path = "src/main.rs"
+
+[dependencies]
+deckhand-core = { path = "../deckhand-core" }
+deckhand-youtube = { path = "../deckhand-youtube" }
+deckhand-mastodon = { path = "../deckhand-mastodon" }
+deckhand-overlay = { path = "../deckhand-overlay" }
+deckhand-providers = { path = "../deckhand-providers" }
+deckhand-sounds = { path = "../deckhand-sounds" }
+# The same window toolkit and helpers as Pubseed. quiet-list is a list whose
+# rows can arrive without NVDA reading the selected row again, which busy chat
+# needs, and prismer speaks to NVDA and JAWS whatever program is in front.
+wxdragon = "0.9.25"
+quiet-list = "0.1.1"
+prismer = { version = "0.1.7", features = ["static"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+rodio = { version = "0.22", default-features = false, features = ["playback", "mp3", "wav"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Speech",
+    "Win32_Security_Credentials",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62"
+
+[build-dependencies]
+embed-manifest = "1.5.1"

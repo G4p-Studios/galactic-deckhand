@@ -18,9 +18,10 @@ Core, YouTube source, subtitles overlay with phone dashboard, sound
 pack wiring, Mastodon source, provider traits with an OpenAI
 compatible implementation, and a console demo built and tested,
 30 December 2026. The YouTube source was tested against a real live
-stream. No app window yet. That order is deliberate: the speech
-queue discipline is the heart of the thing, and it was proven before
-any window exists. Configuration design is in `docs/config.md`.
+stream. The app window is built, with real playback, but isn't done
+until Alex has checked it in NVDA. That order is deliberate: the
+speech queue discipline is the heart of the thing, and it was proven
+before any window existed. Configuration design is in `docs/config.md`.
 
 ## Design
 
@@ -83,10 +84,15 @@ Rust workspace. Planned crates:
   offline with synthetic chat. Provider key comes from the
   `DECKHAND_API_KEY` environment variable in the demo only; the app
   will use Windows Credential Manager, see `docs/config.md`.
-- `deckhand` app. WxDragon tabbed window, same toolkit as Pubseed,
+- `deckhand-app`, built, waiting for Alex's NVDA check. The program is
+  `deckhand`. WxDragon tabbed window, same toolkit as Pubseed,
   inspired by the LBot layout: Main, Log, Mix, Rules, Devices, Usage.
   Unified cross-source list in the middle, display names not raw
-  handles, source labelled on every line.
+  handles, source labelled on every line. Speaks with a Windows voice,
+  which needs no key, or the AI provider's, on the streamer's playback
+  device and optionally on a second one for OBS. Settings are in
+  `%APPDATA%\Galactic Deckhand`, secrets in Credential Manager. No
+  voice input, guest microphone or audio recording yet.
 
 Key ideas:
 
@@ -128,12 +134,13 @@ before classification, words rather than symbols, nothing said twice.
 1. Core message model and speech queue with tests. Done.
 2. InnerTube chat source, tested against a real live stream, reconnect
    and dedupe. Done.
-3. WxDragon tabbed window. NVDA test by Alex before calling it done.
+3. WxDragon tabbed window. Built. NVDA test by Alex before calling it
+   done.
 4. Subtitles overlay page for OBS, then phone command dashboard. Done.
 5. Mastodon source, filters, sound packs. Done, except AudioPub.
 6. Summaries and voice input, one provider each, snark level setting.
    Provider traits, OpenAI compatible implementation and console
-   demo done; voice input and real playback remain.
+   demo done, and real playback; voice input remains.
 7. Installer and release, same pattern as Pubseed.
 8. Stream control module, and Discord, TeamTalk, Telegram via
    Galactic API, only after the above is stable.
@@ -155,6 +162,23 @@ of breaking the reader, and ureq, a small blocking HTTP client with
 no async runtime to drag into the app. Ureq uses native TLS,
 Schannel on Windows, so there is no NASM or C crypto build. It
 honours HTTPS_PROXY and SSL_CERT_FILE for filtered networks.
+
+The app:
+
+```
+cargo run -p deckhand-app
+```
+
+Building it needs what Pubseed needs: Visual Studio's C++ tools, LLVM,
+Ninja, and CMake 4.2 or later. If another CMake comes first on your
+PATH, set the `CMAKE` environment variable to the right `cmake.exe`.
+The first build compiles wxWidgets, so it takes a while.
+
+A few tests need the internet, to prove that secure connections work:
+
+```
+cargo test -- --ignored
+```
 
 Console demo:
 

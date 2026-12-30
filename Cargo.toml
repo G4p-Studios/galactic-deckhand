@@ -8,4 +8,5 @@ members = [
     "crates/deckhand-mastodon",
     "crates/deckhand-providers",
     "crates/deckhand-cli",
+    "crates/deckhand-app",
 ]

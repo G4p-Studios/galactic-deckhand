@@ -349,6 +349,8 @@ struct Request {
     method: String,
     path: String,
     query: String,
+    /// Whether another website's page sent this, going by its Origin.
+    cross_site: bool,
     body: String,
 }
 
@@ -366,6 +368,8 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
         None => (target, String::new()),
     };
     let mut content_length = 0usize;
+    let mut host = String::new();
+    let mut origin = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).ok()? == 0 {
@@ -378,6 +382,10 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
         if let Some((name, value)) = line.split_once(':') {
             if name.trim().eq_ignore_ascii_case("content-length") {
                 content_length = value.trim().parse().unwrap_or(0).min(64 * 1024);
+            } else if name.trim().eq_ignore_ascii_case("host") {
+                host = value.trim().to_string();
+            } else if name.trim().eq_ignore_ascii_case("origin") {
+                origin = Some(value.trim().to_string());
             }
         }
     }
@@ -389,6 +397,7 @@ fn read_request(stream: &TcpStream) -> Option<Request> {
         method,
         path,
         query,
+        cross_site: origin.is_some_and(|origin| origin != format!("http://{host}")),
         body: String::from_utf8_lossy(&body).into_owned(),
     })
 }
@@ -418,6 +427,14 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             respond(&mut stream, "200 OK", "text/html; charset=utf-8", &dashboard_page());
         }
         ("GET", "/events") => serve_events(stream, shared),
+        // Any page open in a browser on this PC can post to loopback, so
+        // only the dashboard's own buttons may command the bot.
+        ("POST", "/command") if request.cross_site => respond(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            "Commands only work from the Deckhand dashboard.",
+        ),
         ("POST", "/command") => {
             let name = request
                 .body
@@ -563,6 +580,31 @@ mod tests {
         assert_eq!(
             commands.recv_timeout(Duration::from_secs(2)).unwrap(),
             DashboardCommand::StopTalking
+        );
+    }
+
+    #[test]
+    fn commands_from_another_website_are_refused() {
+        let server = OverlayServer::start("127.0.0.1:0").unwrap();
+        let commands = server.commands().unwrap();
+        let post = |origin: String| {
+            let mut stream = TcpStream::connect(server.addr()).unwrap();
+            let request = format!(
+                "POST /command HTTP/1.1\r\nHost: {}\r\nOrigin: {origin}\r\n\
+                 Content-Length: 18\r\n\r\ncommand=end-stream",
+                server.addr()
+            );
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        };
+        assert!(post("https://example.com".to_string()).contains("403"));
+        assert!(commands.try_recv().is_err());
+        assert!(post(format!("http://{}", server.addr())).contains("200 OK"));
+        assert_eq!(
+            commands.recv_timeout(Duration::from_secs(2)).unwrap(),
+            DashboardCommand::EndStream
         );
     }
 

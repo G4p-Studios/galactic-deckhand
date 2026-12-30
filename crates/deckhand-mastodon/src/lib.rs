@@ -142,6 +142,20 @@ impl Backoff {
     }
 }
 
+/// Native TLS with the certificates Windows trusts, neither of which is
+/// ureq's default, and a timeout so a stalled server can't stop the polling.
+fn build_agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .tls_config(tls)
+        .build()
+        .new_agent()
+}
+
 /// A connected notifications poller. Blocking; run it on its own
 /// thread and send events to the app over a channel.
 pub struct MastodonSource {
@@ -164,7 +178,7 @@ pub struct MastodonSource {
 impl MastodonSource {
     pub fn new(instance: &str, access_token: impl Into<String>) -> Result<Self, Error> {
         Ok(Self {
-            agent: ureq::Agent::new_with_defaults(),
+            agent: build_agent(),
             base_url: instance_base_url(instance)?,
             access_token: access_token.into(),
             poll_interval: DEFAULT_POLL_INTERVAL,
@@ -316,5 +330,13 @@ mod tests {
         assert_eq!(backoff.next_delay(), Duration::from_secs(10));
         backoff.reset();
         assert_eq!(backoff.next_delay(), Duration::from_secs(2));
+    }
+
+    #[test]
+    #[ignore = "needs the internet"]
+    fn a_real_server_refuses_a_wrong_token() {
+        let mut source = MastodonSource::new("mastodon.social", "not-a-token").unwrap();
+        let (events, _) = source.poll_once();
+        assert!(matches!(events[..], [MastodonEvent::AuthProblem { .. }]), "{events:?}");
     }
 }
