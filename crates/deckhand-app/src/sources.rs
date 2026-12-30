@@ -1,6 +1,7 @@
 //! The threads that read chat, one for each source, for as long as a stream
 //! runs.
 
+use deckhand_audiopub::{AudioPubEvent, AudioPubSource, Target};
 use deckhand_mastodon::{MastodonEvent, MastodonSource};
 use deckhand_youtube::{ChatEvent, ConnectOptions, YouTubeChat};
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SourceName {
     YouTube,
+    AudioPub,
     Mastodon,
 }
 
@@ -17,6 +19,7 @@ impl SourceName {
     pub fn label(self) -> &'static str {
         match self {
             SourceName::YouTube => "YouTube",
+            SourceName::AudioPub => "AudioPub",
             SourceName::Mastodon => "Mastodon",
         }
     }
@@ -25,6 +28,8 @@ impl SourceName {
 pub enum SourceEvent {
     /// It answered, so it's connected.
     Up,
+    /// It answered, but there's nothing to follow yet.
+    NotLive,
     /// It's having trouble, and trying again.
     Trouble(String),
     /// It stopped, and won't try again. An empty reason means chat ended.
@@ -70,6 +75,35 @@ pub fn youtube(link: String, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent) +
                 }
             }
             wait(chat.next_delay(), &stop);
+        }
+    });
+}
+
+pub fn audiopub(target: Target, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent) + Send + 'static) {
+    std::thread::spawn(move || {
+        let mut source = AudioPubSource::new(target);
+        // Whether it's following a stream, rather than waiting for one.
+        let mut joined = false;
+        while !stop.load(Ordering::Relaxed) {
+            let (events, delay) = source.poll_once();
+            let mut up = true;
+            for event in events {
+                match event {
+                    AudioPubEvent::Joined(_) => joined = true,
+                    AudioPubEvent::Waiting => {}
+                    AudioPubEvent::Message(message) => send(SourceEvent::Message(message)),
+                    AudioPubEvent::MessageDeleted(id) => send(SourceEvent::Deleted(id)),
+                    AudioPubEvent::ConnectionProblem { message, .. } => {
+                        up = false;
+                        send(SourceEvent::Trouble(message));
+                    }
+                    AudioPubEvent::Ended => return send(SourceEvent::Stopped(String::new())),
+                }
+            }
+            if up {
+                send(if joined { SourceEvent::Up } else { SourceEvent::NotLive });
+            }
+            wait(delay, &stop);
         }
     });
 }

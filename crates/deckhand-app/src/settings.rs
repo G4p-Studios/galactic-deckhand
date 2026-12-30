@@ -78,6 +78,8 @@ pub enum Transcriber {
 #[serde(default)]
 pub struct Settings {
     pub youtube_link: String,
+    /// An AudioPub username, or a link to a stream there.
+    pub audiopub: String,
     /// Empty when Mastodon isn't used.
     pub mastodon_server: String,
     pub reading_mode: ReadingMode,
@@ -92,6 +94,8 @@ pub struct Settings {
     pub subtitle_size: u32,
     pub subtitles_at_top: bool,
     pub overlay_port: u16,
+    /// Whether other devices on the network can reach the dashboard.
+    pub phone_dashboard: bool,
 
     pub rules: Vec<String>,
     pub blocked_words: Vec<String>,
@@ -150,6 +154,7 @@ impl Default for Settings {
         let provider = deckhand_providers::OpenAiConfig::default();
         Self {
             youtube_link: String::new(),
+            audiopub: String::new(),
             mastodon_server: String::new(),
             reading_mode: ReadingMode::default(),
             snark: Snark::default(),
@@ -160,6 +165,7 @@ impl Default for Settings {
             subtitle_size: 48,
             subtitles_at_top: false,
             overlay_port: 8765,
+            phone_dashboard: false,
             rules: Vec::new(),
             blocked_words: Vec::new(),
             blocked_users: Vec::new(),
@@ -297,6 +303,8 @@ pub enum Secret {
     AwsSecret,
     ElevenLabsKey,
     MastodonToken,
+    /// The dashboard's sign-in code, and what signed in phones hold.
+    DashboardAccess,
 }
 
 impl Secret {
@@ -310,6 +318,7 @@ impl Secret {
             Secret::AwsSecret => "Galactic Deckhand: AWS secret access key",
             Secret::ElevenLabsKey => "Galactic Deckhand: ElevenLabs API key",
             Secret::MastodonToken => "Galactic Deckhand: Mastodon access token",
+            Secret::DashboardAccess => "Galactic Deckhand: dashboard sign-in",
         }
     }
 

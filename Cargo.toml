@@ -6,6 +6,7 @@ members = [
     "crates/deckhand-overlay",
     "crates/deckhand-sounds",
     "crates/deckhand-mastodon",
+    "crates/deckhand-audiopub",
     "crates/deckhand-providers",
     "crates/deckhand-cli",
     "crates/deckhand-app",

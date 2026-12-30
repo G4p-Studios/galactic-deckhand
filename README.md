@@ -19,8 +19,7 @@ pack wiring, Mastodon source, provider traits with an OpenAI
 compatible implementation, and a console demo built and tested,
 30 December 2026. The YouTube source was tested against a real live
 stream. The app window is done, with real playback, and Alex checked
-it in NVDA on 30 December 2026. Voice input is built and waiting for
-the same check. That order is deliberate: the speech queue discipline
+it, and voice input, in NVDA on 30 December 2026. That order is deliberate: the speech queue discipline
 is the heart of the thing, and it was proven before any window
 existed. Configuration design is in `docs/config.md`.
 
@@ -45,15 +44,16 @@ Rust workspace. Planned crates:
   JSON in real InnerTube shapes, and live against a real stream on
   30 December 2026. Try it with
   `cargo run -p deckhand-youtube --example live_chat -- VIDEO_URL 30`.
-- `deckhand-overlay`, done. Tiny local HTTP server, standard library
-  only. `/subtitles` is the OBS browser source: current spoken line
+- `deckhand-overlay`, done. Tiny local HTTP server. `/subtitles` is the OBS browser source: current spoken line
   only, bold white outlined text bottom centre, size and placement
   adjustable by query parameter, updates pushed over server-sent
   events, clears when the line ends. `/dashboard` is the phone
   command dashboard: stop talking, check in, talk, stop reading chat
-  buttons, delivered to the app as events. Binds loopback by
-  default and has no authentication yet, so non-loopback use must
-  wait for that.
+  buttons, delivered to the app as events. The dashboard
+  needs a sign-in code, shown on the Mix tab, once for each phone.
+  Binds loopback by default. Phones on the same network can be let in,
+  and then get the dashboard and nothing else. There is no encryption,
+  so that's for a network you trust.
 - `deckhand-sounds`, done. Event to file mapping and sound pack
   resolution, carrying over the LiveChatter sounds in
   `sounds/Default`: chat, donation, error, moderator, start, stop,
@@ -66,6 +66,12 @@ Rust workspace. Planned crates:
   a rejected token stops polling with a clear event instead of
   retrying forever. Parser tested offline against fixtures; not yet
   live tested with a real token.
+- `deckhand-audiopub`, done. Follows anyone's live stream on AudioPub,
+  by username or link, without signing in, and waits for someone who
+  isn't live yet. Asks for the chat every five seconds rather than
+  holding AudioPub's event feed open, which would count as a listener.
+  Joined a real stream on 30 December 2026, but nobody was chatting, so
+  a real message is still to be seen.
 - `deckhand-providers`, done. Brain and text to speech provider
   traits, one OpenAI compatible HTTP implementation covering OpenAI,
   Cloudflare Workers AI and local servers, LiveChatter's voices, which
@@ -147,11 +153,11 @@ before classification, words rather than symbols, nothing said twice.
    and dedupe. Done.
 3. WxDragon tabbed window. Done, NVDA tested by Alex.
 4. Subtitles overlay page for OBS, then phone command dashboard. Done.
-5. Mastodon source, filters, sound packs. Done, except AudioPub.
+5. Mastodon and AudioPub sources, filters, sound packs. Done.
 6. Summaries and voice input, one provider each, snark level setting.
    Provider traits, OpenAI compatible implementation and console
-   demo done, and real playback. Voice input built, waiting for
-   Alex's NVDA check.
+   demo done, and real playback. Voice input done, tested by
+   Alex.
 7. Installer and release, same pattern as Pubseed.
 8. Stream control module, and Discord, TeamTalk, Telegram via
    Galactic API, only after the above is stable.
@@ -165,8 +171,8 @@ regular streams through January 2027, proving it live every week.
 cargo test
 ```
 
-Rust stable. The core, overlay and sounds crates have no external
-dependencies. The YouTube, Mastodon and providers crates depend on
+Rust stable. The core and sounds crates have no external dependencies,
+and the overlay only getrandom, for its sign-in code. The YouTube, Mastodon, AudioPub and providers crates depend on
 serde_json, because InnerTube and provider APIs are JSON and parsing
 it as values means new fields and action types are ignored instead
 of breaking the reader, and ureq, a small blocking HTTP client with

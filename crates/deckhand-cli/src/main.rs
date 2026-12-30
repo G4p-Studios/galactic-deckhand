@@ -36,7 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deckhand_cli::{demo_messages, Pipeline};
 use deckhand_core::SnarkLevel;
-use deckhand_overlay::{DashboardCommand, OverlayServer};
+use deckhand_overlay::{Access, DashboardCommand, OverlayServer};
 use deckhand_providers::{
     ApiKey, BrainProvider, FakeBrain, FakeTts, OpenAiCompatible, OpenAiConfig, TtsProvider,
 };
@@ -226,7 +226,11 @@ fn main() {
     };
     println!("{}", sound_pack.describe());
 
-    let overlay = match OverlayServer::start(("127.0.0.1", args.port)) {
+    let started = Access::new().and_then(|access| {
+        let code = access.code();
+        OverlayServer::start(("127.0.0.1", args.port), access).map(|server| (server, code))
+    });
+    let (overlay, code) = match started {
         Ok(server) => server,
         Err(error) => {
             eprintln!(
@@ -238,7 +242,7 @@ fn main() {
         }
     };
     println!("Subtitles overlay for OBS: {}", overlay.subtitles_url());
-    println!("Phone dashboard: {}", overlay.dashboard_url());
+    println!("Phone dashboard: {}, sign-in code {code}", overlay.dashboard_url());
     let dashboard_rx = overlay.commands();
 
     let (mut brain, mut voice, provider_description) = providers_from_env(args.fake_provider);

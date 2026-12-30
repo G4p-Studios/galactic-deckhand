@@ -13,6 +13,7 @@ path = "src/main.rs"
 deckhand-core = { path = "../deckhand-core" }
 deckhand-youtube = { path = "../deckhand-youtube" }
 deckhand-mastodon = { path = "../deckhand-mastodon" }
+deckhand-audiopub = { path = "../deckhand-audiopub" }
 deckhand-overlay = { path = "../deckhand-overlay" }
 deckhand-providers = { path = "../deckhand-providers" }
 deckhand-sounds = { path = "../deckhand-sounds" }

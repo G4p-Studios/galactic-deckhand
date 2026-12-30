@@ -9,6 +9,7 @@ pub const NAMES: [&str; 6] = ["Main", "Log", "Mix", "Rules", "Devices", "Usage"]
 
 pub struct MainTab {
     pub link: TextCtrl,
+    pub audiopub: TextCtrl,
     pub start: Button,
     pub sources: QuietList<&'static str>,
     pub chat: QuietList<String>,
@@ -23,6 +24,12 @@ pub fn main(form: &Form, settings: &Settings) -> MainTab {
         TextCtrlStyle::ProcessEnter,
     );
     link.on_text_enter(|_| with_app(App::start_or_end));
+    let audiopub = form.text(
+        "AudioPub username or live stream link",
+        &settings.audiopub,
+        TextCtrlStyle::ProcessEnter,
+    );
+    audiopub.on_text_enter(|_| with_app(App::start_or_end));
     let [start] = form.buttons([START]);
     start.on_click(|_| with_app(App::start_or_end));
     let sources = form.list("Sources", 0);
@@ -61,7 +68,7 @@ pub fn main(form: &Form, settings: &Settings) -> MainTab {
         };
         with_app(|app| app.change(|settings| settings.snark = level));
     });
-    MainTab { link, start, sources, chat, text, talk }
+    MainTab { link, audiopub, start, sources, chat, text, talk }
 }
 
 pub fn log(form: &Form, settings: &Settings) -> QuietList<usize> {
@@ -103,7 +110,12 @@ pub struct MixTab {
     pub subtitles_address: TextCtrl,
 }
 
-pub fn mix(form: &Form, settings: &Settings, overlay: Option<&OverlayServer>) -> MixTab {
+pub fn mix(
+    form: &Form,
+    settings: &Settings,
+    overlay: Option<&OverlayServer>,
+    access: Option<&Access>,
+) -> MixTab {
     let voice = form.slider("Deckhand's voice on the stream output", settings.voice_volume);
     voice.on_slider(move |_| {
         with_app(|app| app.change(|settings| settings.voice_volume = percent(&voice)));
@@ -152,14 +164,39 @@ pub fn mix(form: &Form, settings: &Settings, overlay: Option<&OverlayServer>) ->
     copy.on_click(move |_| {
         with_app(|app| app.copy(&subtitles_address.get_value(), "Subtitles address"));
     });
+    let phone = form.check(
+        "Let &phones on my network use the dashboard, from the next time Deckhand starts",
+        settings.phone_dashboard,
+    );
+    phone.on_toggled(move |_| {
+        with_app(|app| app.change(|settings| settings.phone_dashboard = phone.get_value()));
+    });
     let dashboard = form.text(
-        "Dashboard address, which only works on this PC for now",
+        if settings.phone_dashboard {
+            "Dashboard address, for this PC and your phone"
+        } else {
+            "Dashboard address, on this PC only"
+        },
         &overlay.map_or(not_running.into(), OverlayServer::dashboard_url),
         TextCtrlStyle::ReadOnly,
     );
     let [copy] = form.buttons(["Copy das&hboard address"]);
     copy.on_click(move |_| {
         with_app(|app| app.copy(&dashboard.get_value(), "Dashboard address"));
+    });
+    let code = form.text(
+        "Dashboard sign-in code",
+        &access.map_or("None, as it couldn't be made".into(), Access::code),
+        TextCtrlStyle::ReadOnly,
+    );
+    let [new_code] = form.buttons(["&New sign-in code"]);
+    new_code.on_click(move |_| {
+        with_app(|app| {
+            if let Some(access) = app.change_dashboard_code() {
+                code.set_value(&access.code());
+                app.notify("New code made. Any phone that was signed in needs it.");
+            }
+        });
     });
     let port = form.spin(
         "Port for both addresses, used from the next time Deckhand starts",

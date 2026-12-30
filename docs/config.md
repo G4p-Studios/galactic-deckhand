@@ -29,7 +29,8 @@ Two rules above everything:
   - `Galactic Deckhand: ElevenLabs API key`
   - `Galactic Deckhand: OpenAI compatible API key`, for any other service
   - `Galactic Deckhand: Mastodon access token`
-  - `Galactic Deckhand: AudioPub access token` when that source lands
+  - `Galactic Deckhand: dashboard sign-in`, the code and what signed in
+    phones hold
   - `Galactic Deckhand: YouTube OAuth refresh token` if stream
     control is built later
 - Sound packs: folders beside the app, `sounds\Default` shipping
@@ -90,11 +91,10 @@ What the stream hears, separate from what the streamer hears:
 - Overlay port, default 8765, so the OBS browser source URL stays
   stable between streams. The subtitles and dashboard URLs are
   shown in words with copy buttons.
-- Dashboard access: loopback only by default. Binding beyond
-  loopback for the phone dashboard requires authentication first;
-  that must land before the option is offered. The dashboard can
-  stop the bot and end the stream, so it is never exposed by
-  accident.
+- Dashboard access: loopback only by default, with a checkbox to let
+  phones on the same network in. Either way the dashboard needs the
+  sign-in code shown here, once for each phone, and making a new code
+  signs every phone out. Five wrong codes shut it for a minute.
 
 ### Rules
 
@@ -167,8 +167,8 @@ service's own list, in a combo box that can also be typed in.
   API quota. Nothing to store.
 - Mastodon: instance URL in settings, access token in Credential
   Manager. Mentions and replies only.
-- AudioPub: account name in settings, token in Credential Manager
-  when the source is built.
+- AudioPub: username or stream link. Reading needs no sign in, so
+  there is no token.
 - Discord, TeamTalk, Telegram: later, via Galactic API. No settings
   until that exists; do not build placeholder UI for it.
 

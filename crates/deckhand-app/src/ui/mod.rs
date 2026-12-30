@@ -16,7 +16,7 @@ use crate::speech;
 use crate::voice::{self, Speech, Voice};
 use crate::whisper::{self, MODELS, Model};
 use deckhand_core::{Message, Priority, SpokenLine, UsageTracker};
-use deckhand_overlay::{DashboardCommand, OverlayServer};
+use deckhand_overlay::{Access, DashboardCommand, OverlayServer};
 use deckhand_providers::{
     ApiKey, BrainProvider, Completion, OpenAiCompatible, OpenAiConfig, Pricing, ProviderError,
     Purpose, TranscribeProvider, record_completion,
@@ -129,7 +129,7 @@ pub struct App {
     stream: RefCell<Option<Arc<AtomicBool>>>,
     stream_number: Cell<u64>,
     /// What each source is doing, in words.
-    source_states: RefCell<[(SourceName, String); 2]>,
+    source_states: RefCell<[(SourceName, String); 3]>,
     /// Set to close the microphone; `None` while it isn't open.
     listening: RefCell<Option<Arc<AtomicBool>>>,
     question_number: Cell<u64>,
@@ -273,6 +273,27 @@ impl App {
         self.w.main.sources.update_labelled(rows, Select::Keep);
     }
 
+    /// Makes and saves a new sign-in code, which signs every phone out.
+    fn change_dashboard_code(&self) -> Option<Access> {
+        let made = Access::new()
+            .map_err(|e| format!("Couldn't make a new code: {e}"))
+            .and_then(|access| {
+                Secret::DashboardAccess.store(&access.to_secret()).map(|()| access)
+            });
+        match made {
+            Ok(access) => {
+                if let Some(overlay) = &self.overlay {
+                    overlay.set_access(access.clone());
+                }
+                Some(access)
+            }
+            Err(error) => {
+                self.problem(&error);
+                None
+            }
+        }
+    }
+
     fn show_subtitles_address(&self) {
         if let Some(overlay) = &self.overlay {
             let address = subtitles_address(&self.settings.borrow(), overlay);
@@ -309,13 +330,17 @@ impl App {
 
     fn start_stream(&self) {
         let link = self.w.main.link.get_value().trim().to_string();
-        self.change(|settings| settings.youtube_link = link.clone());
+        let audiopub = self.w.main.audiopub.get_value().trim().to_string();
+        self.change(|settings| {
+            settings.youtube_link = link.clone();
+            settings.audiopub = audiopub.clone();
+        });
         let server = self.settings.borrow().mastodon_server.clone();
-        if link.is_empty() && server.is_empty() {
+        if link.is_empty() && audiopub.is_empty() && server.is_empty() {
             self.w.main.link.set_focus();
             return self.problem(
-                "Enter a YouTube live stream link, or add your Mastodon account from the \
-                 File menu.",
+                "Enter a YouTube live stream link or an AudioPub username, or add your \
+                 Mastodon account from the File menu.",
             );
         }
         if !link.is_empty()
@@ -324,6 +349,17 @@ impl App {
             self.w.main.link.set_focus();
             return self.problem(&error.to_string());
         }
+        let audiopub = if audiopub.is_empty() {
+            None
+        } else {
+            match deckhand_audiopub::target_from(&audiopub) {
+                Ok(target) => Some(target),
+                Err(error) => {
+                    self.w.main.audiopub.set_focus();
+                    return self.problem(&error.to_string());
+                }
+            }
+        };
         let mastodon = if server.is_empty() {
             None
         } else {
@@ -342,7 +378,8 @@ impl App {
         // Anything still being said belongs to before the stream.
         self.silence();
         let mut session = Session::new(&self.settings.borrow(), now_secs());
-        session.name_sources = !link.is_empty() && mastodon.is_some();
+        let sources = [!link.is_empty(), audiopub.is_some(), mastodon.is_some()];
+        session.name_sources = sources.iter().filter(|used| **used).count() > 1;
         *self.session.borrow_mut() = session;
         self.no_summary_before.set(0);
         self.show_chat();
@@ -360,6 +397,10 @@ impl App {
         if !link.is_empty() {
             sources::youtube(link, stop.clone(), sender(SourceName::YouTube));
             connecting.push(SourceName::YouTube);
+        }
+        if let Some(target) = audiopub {
+            sources::audiopub(target, stop.clone(), sender(SourceName::AudioPub));
+            connecting.push(SourceName::AudioPub);
         }
         if let Some(source) = mastodon {
             sources::mastodon(source, stop.clone(), sender(SourceName::Mastodon));
@@ -394,6 +435,7 @@ impl App {
         self.summarising.set(false);
         self.silence();
         self.set_source(SourceName::YouTube, "off");
+        self.set_source(SourceName::AudioPub, "off");
         self.set_source(SourceName::Mastodon, "off");
         self.w.main.start.set_label(START);
         self.sound(SoundEvent::Stop);
@@ -420,6 +462,11 @@ impl App {
             SourceEvent::Up => {
                 if self.set_source(name, "connected") {
                     self.notify(&format!("{label} connected"));
+                }
+            }
+            SourceEvent::NotLive => {
+                if self.set_source(name, "waiting for the stream to start") {
+                    self.notify(&format!("Not live on {label} yet. Deckhand will keep looking."));
                 }
             }
             SourceEvent::Trouble(why) => {
@@ -1085,14 +1132,29 @@ fn menu_bar() -> MenuBar {
         .build()
 }
 
+/// The saved sign-in code for the dashboard, or a new one the first time.
+fn dashboard_access() -> Result<Access, String> {
+    if let Some(access) = Secret::DashboardAccess.read().and_then(|s| Access::from_secret(&s)) {
+        return Ok(access);
+    }
+    let access = Access::new().map_err(|e| format!("no sign-in code could be made: {e}"))?;
+    Secret::DashboardAccess.store(&access.to_secret())?;
+    Ok(access)
+}
+
 pub fn build() {
     let (settings, settings_notice) = Settings::load(&settings::folder());
-    let overlay = OverlayServer::start(("127.0.0.1", settings.overlay_port));
+    let access = dashboard_access();
+    // Everyone on the network, or only this PC.
+    let from = if settings.phone_dashboard { "0.0.0.0" } else { "127.0.0.1" };
+    let overlay = access.clone().and_then(|access| {
+        OverlayServer::start((from, settings.overlay_port), access)
+            .map_err(|e| format!("port {} couldn't be used: {e}", settings.overlay_port))
+    });
     let overlay_problem = overlay.as_ref().err().map(|error| {
         format!(
-            "Subtitles and the dashboard are off, because port {} couldn't be used: {error} \
-             Choose another on the Mix tab, then start Deckhand again.",
-            settings.overlay_port
+            "Subtitles and the dashboard are off, because {error} \
+             You can choose another port on the Mix tab, then start Deckhand again."
         )
     });
     let overlay = overlay.ok();
@@ -1110,7 +1172,7 @@ pub fn build() {
     });
     let main = tabs::main(&forms[0], &settings);
     let log = tabs::log(&forms[1], &settings);
-    let mix = tabs::mix(&forms[2], &settings, overlay.as_ref());
+    let mix = tabs::mix(&forms[2], &settings, overlay.as_ref(), access.as_ref().ok());
     let focus_rules = tabs::rules(&forms[3], &settings);
     let devices = tabs::devices(&forms[4], &settings);
     let usage = tabs::usage(&forms[5], &settings);
@@ -1145,6 +1207,7 @@ pub fn build() {
         stream_number: Cell::new(0),
         source_states: RefCell::new([
             (SourceName::YouTube, "off".into()),
+            (SourceName::AudioPub, "off".into()),
             (SourceName::Mastodon, "off".into()),
         ]),
         listening: RefCell::new(None),
@@ -1181,7 +1244,11 @@ pub fn build() {
                 app.end_stream();
             }
             let link = app.w.main.link.get_value().trim().to_string();
-            app.change(|settings| settings.youtube_link = link);
+            let audiopub = app.w.main.audiopub.get_value().trim().to_string();
+            app.change(|settings| {
+                settings.youtube_link = link;
+                settings.audiopub = audiopub;
+            });
             app.save_settings();
         });
         APP.with(|slot| *slot.borrow_mut() = None);
