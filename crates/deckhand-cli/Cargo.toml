@@ -1,0 +1,17 @@
+[package]
+name = "deckhand-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Console demo for Galactic Deckhand: YouTube chat into the speech queue, subtitles overlay, sounds named not played. Proves end to end before the WxDragon window."
+license = "MIT"
+
+[dependencies]
+deckhand-core = { path = "../deckhand-core" }
+deckhand-youtube = { path = "../deckhand-youtube" }
+deckhand-overlay = { path = "../deckhand-overlay" }
+deckhand-sounds = { path = "../deckhand-sounds" }
+deckhand-providers = { path = "../deckhand-providers" }
+
+[[bin]]
+name = "deckhand-cli"
+path = "src/main.rs"

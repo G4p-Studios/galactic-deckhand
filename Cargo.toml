@@ -1,3 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/deckhand-core"]
+members = [
+    "crates/deckhand-core",
+    "crates/deckhand-youtube",
+    "crates/deckhand-overlay",
+    "crates/deckhand-sounds",
+    "crates/deckhand-mastodon",
+    "crates/deckhand-providers",
+    "crates/deckhand-cli",
+]

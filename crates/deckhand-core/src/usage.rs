@@ -69,7 +69,9 @@ impl UsageTracker {
     }
 
     pub fn total_cost_cents(&self) -> f64 {
-        self.by_purpose.values().map(|u| u.cost_cents).sum()
+        // Adding 0.0 normalises the -0.0 that an empty f64 sum
+        // produces, so the Usage tab never reads "minus zero cents".
+        self.by_purpose.values().map(|u| u.cost_cents).sum::<f64>() + 0.0
     }
 
     /// One line per purpose plus totals, ready for a list box.

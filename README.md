@@ -14,9 +14,13 @@ default Full, and other streamers can turn it down if they want.
 
 ## Status
 
-Core crate built and tested, 30 December 2026. No UI and no network yet.
-That is deliberate: the speech queue discipline is the heart of the
-thing, and it is proven before any window exists.
+Core, YouTube source, subtitles overlay with phone dashboard, sound
+pack wiring, Mastodon source, provider traits with an OpenAI
+compatible implementation, and a console demo built and tested,
+30 December 2026. The YouTube source was tested against a real live
+stream. No app window yet. That order is deliberate: the speech
+queue discipline is the heart of the thing, and it was proven before
+any window exists. Configuration design is in `docs/config.md`.
 
 ## Design
 
@@ -27,9 +31,58 @@ Rust workspace. Planned crates:
   no external dependencies, standard library only. Fully unit tested.
   Timestamps are seconds since the Unix epoch supplied by the caller,
   so the logic is deterministic.
-- `deckhand-youtube`, next. InnerTube live chat polling, continuation
-  tokens, reconnect with backoff, dedupe by message id. Reading needs
-  no sign in and uses no Data API quota.
+- `deckhand-youtube`, done. InnerTube live chat polling from a video
+  id or URL, Live chat feed token preferred over Top chat,
+  continuation tokens, server recommended poll interval, reconnect
+  with backoff and page refetch after repeated failures, dedupe by
+  message id. Parses chat, Super Chats and stickers with amounts,
+  memberships and gifted memberships, moderator and owner badges,
+  deletions, bans and timeouts, pinned messages and mode changes.
+  Unknown actions are ignored and counted. Reading needs no sign in
+  and uses no Data API quota. Parser tested offline against fixture
+  JSON in real InnerTube shapes, and live against a real stream on
+  30 December 2026. Try it with
+  `cargo run -p deckhand-youtube --example live_chat -- VIDEO_URL 30`.
+- `deckhand-overlay`, done. Tiny local HTTP server, standard library
+  only. `/subtitles` is the OBS browser source: current spoken line
+  only, bold white outlined text bottom centre, size and placement
+  adjustable by query parameter, updates pushed over server-sent
+  events, clears when the line ends. `/dashboard` is the phone
+  command dashboard: stop talking, check in, talk, end stream
+  buttons, delivered to the app as events. Binds loopback by
+  default and has no authentication yet, so non-loopback use must
+  wait for that.
+- `deckhand-sounds`, done. Event to file mapping and sound pack
+  resolution, carrying over the LiveChatter sounds in
+  `sounds/Default`: chat, donation, error, moderator, start, stop,
+  summary, verified. A missing file is silence, never a crash, and
+  the pack can describe what is missing in words. Playback itself
+  belongs to the app crate.
+- `deckhand-mastodon`, done. Polls notifications for mentions and
+  replies with a user access token, display names not handles, HTML
+  stripped to plain text, dedupe, since-id watermark, backoff, and
+  a rejected token stops polling with a clear event instead of
+  retrying forever. Parser tested offline against fixtures; not yet
+  live tested with a real token.
+- `deckhand-providers`, done. Brain and text to speech provider
+  traits, one OpenAI compatible HTTP implementation covering OpenAI,
+  Cloudflare Workers AI and local servers, snark level and standing
+  rules injected into every prompt, exact quoting rule in the summary
+  prompt, usage tracking wired into the core tracker, and fake
+  providers for offline tests and the demo. Keys are supplied by the
+  caller, held in memory only, and redacted in debug output. No real
+  API call has been made yet; request building, response parsing and
+  error handling are tested offline.
+- `deckhand-cli`, done. Console demo proving the whole pipeline
+  before the window: YouTube URL in, chat through filters into the
+  speech queue, spoken lines printed in words, subtitles overlay URL
+  for OBS, the sound that would play named rather than played,
+  check-in summary and ask on demand when a provider is configured,
+  and a plain refusal that keeps missed messages when none is.
+  Dashboard buttons work too. `--demo --fake-provider` runs it all
+  offline with synthetic chat. Provider key comes from the
+  `DECKHAND_API_KEY` environment variable in the demo only; the app
+  will use Windows Credential Manager, see `docs/config.md`.
 - `deckhand` app. WxDragon tabbed window, same toolkit as Pubseed,
   inspired by the LBot layout: Main, Log, Mix, Rules, Devices, Usage.
   Unified cross-source list in the middle, display names not raw
@@ -74,11 +127,13 @@ before classification, words rather than symbols, nothing said twice.
 
 1. Core message model and speech queue with tests. Done.
 2. InnerTube chat source, tested against a real live stream, reconnect
-   and dedupe.
+   and dedupe. Done.
 3. WxDragon tabbed window. NVDA test by Alex before calling it done.
-4. Subtitles overlay page for OBS, then phone command dashboard.
-5. Mastodon and AudioPub sources, filters, sound packs.
+4. Subtitles overlay page for OBS, then phone command dashboard. Done.
+5. Mastodon source, filters, sound packs. Done, except AudioPub.
 6. Summaries and voice input, one provider each, snark level setting.
+   Provider traits, OpenAI compatible implementation and console
+   demo done; voice input and real playback remain.
 7. Installer and release, same pattern as Pubseed.
 8. Stream control module, and Discord, TeamTalk, Telegram via
    Galactic API, only after the above is stable.
@@ -92,7 +147,24 @@ regular streams through January 2027, proving it live every week.
 cargo test
 ```
 
-Rust stable, no other dependencies for the core crate.
+Rust stable. The core, overlay and sounds crates have no external
+dependencies. The YouTube, Mastodon and providers crates depend on
+serde_json, because InnerTube and provider APIs are JSON and parsing
+it as values means new fields and action types are ignored instead
+of breaking the reader, and ureq, a small blocking HTTP client with
+no async runtime to drag into the app. Ureq uses native TLS,
+Schannel on Windows, so there is no NASM or C crypto build. It
+honours HTTPS_PROXY and SSL_CERT_FILE for filtered networks.
+
+Console demo:
+
+```
+cargo run -p deckhand-cli -- --demo --fake-provider
+cargo run -p deckhand-cli -- YOUTUBE_LIVE_URL
+```
+
+Type `check-in`, `ask QUESTION`, `stop`, `usage` or `quit` while it
+runs. Nothing is played aloud; sounds are named in words.
 
 ## Licence
 

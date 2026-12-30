@@ -98,6 +98,21 @@ impl SummaryScheduler {
         std::mem::take(&mut self.pending)
     }
 
+    /// Put a batch back after a failed summary call. The messages
+    /// were taken with [`SummaryScheduler::take_batch`], so their ids
+    /// are in the seen set; restoring clears that for exactly these
+    /// ids, unless they were acknowledged in the meantime. A failed
+    /// summary must never eat the messages it was meant to cover.
+    pub fn restore_batch(&mut self, messages: Vec<Message>) {
+        for message in messages {
+            if self.acknowledged_ids.contains(&message.id) {
+                continue;
+            }
+            self.seen_ids.remove(&message.id);
+            self.add(message);
+        }
+    }
+
     /// Take the batch only if due.
     pub fn take_batch_if_due(&mut self, now_secs: u64) -> Option<Vec<Message>> {
         if self.due(now_secs) {
@@ -169,6 +184,23 @@ mod tests {
         let batch = s.take_batch(10);
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].id, "2");
+    }
+
+    #[test]
+    fn restored_batch_comes_back_after_failed_summary() {
+        let mut s = SummaryScheduler::new(0, 0);
+        s.add(msg("1"));
+        s.add(msg("2"));
+        let batch = s.take_batch(10);
+        assert_eq!(s.pending_len(), 0);
+        s.restore_batch(batch);
+        assert_eq!(s.pending_len(), 2);
+        // Acknowledged while the call was failing: stays out.
+        let batch = s.take_batch(20);
+        s.acknowledge(&["1"]);
+        s.restore_batch(batch);
+        assert_eq!(s.pending_len(), 1);
+        assert_eq!(s.take_batch(30)[0].id, "2");
     }
 
     #[test]

@@ -1,0 +1,9 @@
+[package]
+name = "deckhand-sounds"
+version = "0.1.0"
+edition = "2021"
+description = "Sound pack mapping and resolution for Galactic Deckhand, carrying over the LiveChatter sounds. No playback yet."
+license = "MIT"
+
+[dependencies]
+deckhand-core = { path = "../deckhand-core" }

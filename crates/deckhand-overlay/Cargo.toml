@@ -1,0 +1,9 @@
+[package]
+name = "deckhand-overlay"
+version = "0.1.0"
+edition = "2021"
+description = "Subtitles overlay and phone command dashboard for Galactic Deckhand: tiny local HTTP server, standard library only."
+license = "MIT"
+
+[dependencies]
+deckhand-core = { path = "../deckhand-core" }
