@@ -1,8 +1,8 @@
 //! Deckhand's voice. Each line is turned into a sound file in memory on a
-//! worker thread, by a voice installed in Windows or by the AI provider, so
+//! worker thread, by a voice installed in Windows or by a service, so
 //! that it can be played on any device.
 
-use deckhand_providers::{OpenAiCompatible, OpenAiConfig, TtsProvider};
+use deckhand_providers::TtsProvider;
 use std::sync::mpsc::{Sender, channel};
 use windows::Win32::Media::Audio::WAVEFORMATEX;
 use windows::Win32::Media::Speech::{
@@ -27,7 +27,8 @@ const SAMPLE_RATE: u32 = 44_100;
 
 pub enum Voice {
     Windows { name: String, rate: i32 },
-    Provider(OpenAiConfig),
+    /// A service on the internet, or a server that works like one.
+    Service(Box<dyn TtsProvider>),
 }
 
 pub struct Request {
@@ -38,7 +39,7 @@ pub struct Request {
 
 pub struct Speech {
     pub sound: Vec<u8>,
-    /// Characters the provider charges for; none for a Windows voice.
+    /// Characters the service charges for; none for a Windows voice.
     pub billed_characters: u64,
 }
 
@@ -58,13 +59,13 @@ pub fn start(
                     .and_then(|voice| speak_with_windows(voice, rate, &request.text))
                     .map(|sound| Speech { sound, billed_characters: 0 })
                     .map_err(|e| format!("The Windows voice failed: {}", e.message())),
-                Voice::Provider(config) => OpenAiCompatible::new(config)
+                Voice::Service(mut service) => service
                     .synthesise(&request.text)
                     .map(|audio| Speech {
                         sound: audio.bytes,
                         billed_characters: audio.characters,
                     })
-                    .map_err(|e| format!("The AI provider's voice failed: {e}")),
+                    .map_err(|e| format!("The {} voice failed: {e}", service.name())),
             };
             done(request.id, speech);
         }
@@ -116,6 +117,8 @@ fn voice_tokens() -> Vec<(String, ISpObjectToken)> {
 
 /// The names of the voices installed in Windows.
 pub fn windows_voices() -> Vec<String> {
+    // It may be a new thread. It does no harm if not.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     voice_tokens().into_iter().map(|(name, _)| name).collect()
 }
 

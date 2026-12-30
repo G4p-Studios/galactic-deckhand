@@ -31,6 +31,8 @@
 //! [`record_completion`] and [`record_tts`] wire results straight into
 //! the core [`UsageTracker`] behind the Usage tab.
 
+pub mod services;
+
 use std::fmt;
 use std::time::Duration;
 
@@ -307,11 +309,11 @@ impl Default for OpenAiConfig {
         Self {
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: ApiKey::new(""),
-            model: "gpt-4o-mini".to_string(),
+            model: "gpt-6-luna".to_string(),
             tts_model: "gpt-4o-mini-tts".to_string(),
             tts_voice: "alloy".to_string(),
             tts_format: "mp3".to_string(),
-            transcription_model: "gpt-4o-mini-transcribe".to_string(),
+            transcription_model: "gpt-transcribe".to_string(),
             pricing: Pricing::default(),
             timeout: Duration::from_secs(60),
         }
@@ -371,23 +373,19 @@ impl OpenAiCompatible {
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
         self.require_key()?;
-        let body = build_chat_request(
+        let request = build_chat_request(
             &self.config.model,
             &system_prompt(purpose, snark, rules),
             user_prompt,
         );
-        let mut response = self
+        let response = self
             .agent
             .post(&self.endpoint("chat/completions"))
             .header("Authorization", &format!("Bearer {}", self.config.api_key.expose()))
             .header("Content-Type", "application/json")
-            .send_json(&body)
+            .send_json(&request)
             .map_err(http_error)?;
-        let text = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| ProviderError::Http(e.to_string()))?;
-        let value: serde_json::Value = serde_json::from_str(&text)
+        let value: serde_json::Value = serde_json::from_slice(&body(response)?)
             .map_err(|e| ProviderError::Malformed(format!("not JSON: {e}")))?;
         parse_chat_response(&value, self.config.pricing)
     }
@@ -421,23 +419,20 @@ impl BrainProvider for OpenAiCompatible {
 impl TtsProvider for OpenAiCompatible {
     fn synthesise(&mut self, text: &str) -> Result<SpeechAudio, ProviderError> {
         self.require_key()?;
-        let body = build_tts_request(
+        let request = build_tts_request(
             &self.config.tts_model,
             &self.config.tts_voice,
             &self.config.tts_format,
             text,
         );
-        let mut response = self
+        let response = self
             .agent
             .post(&self.endpoint("audio/speech"))
             .header("Authorization", &format!("Bearer {}", self.config.api_key.expose()))
             .header("Content-Type", "application/json")
-            .send_json(&body)
+            .send_json(&request)
             .map_err(http_error)?;
-        let bytes = response
-            .body_mut()
-            .read_to_vec()
-            .map_err(|e| ProviderError::Http(e.to_string()))?;
+        let bytes = body(response)?;
         if bytes.is_empty() {
             return Err(ProviderError::Malformed(
                 "speech response contained no audio".to_string(),
@@ -467,17 +462,13 @@ impl TranscribeProvider for OpenAiCompatible {
             .text("model", &self.config.transcription_model)
             .text("response_format", "json")
             .part("file", recording);
-        let mut response = self
+        let response = self
             .agent
             .post(&self.endpoint("audio/transcriptions"))
             .header("Authorization", &format!("Bearer {}", self.config.api_key.expose()))
             .send(form)
             .map_err(http_error)?;
-        let text = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| ProviderError::Http(e.to_string()))?;
-        parse_transcription_response(&text)
+        parse_transcription_response(&String::from_utf8_lossy(&body(response)?))
     }
 }
 
@@ -557,17 +548,24 @@ pub fn parse_chat_response(
     })
 }
 
-/// Map a ureq failure. HTTP error statuses carry a body worth reading:
-/// providers put the useful sentence there, for example a bad model
-/// name or an exhausted quota. The key is never in that body, and we
-/// never add it.
-fn http_error(error: ureq::Error) -> ProviderError {
-    match error {
-        ureq::Error::StatusCode(code) => {
-            ProviderError::Rejected(format!("HTTP {code} from provider"))
-        }
-        other => ProviderError::Http(other.to_string()),
+/// A response's body, or what the provider said was wrong. Providers put
+/// the useful sentence there, for example a bad model name or an exhausted
+/// quota. We never add the key to it.
+fn body(mut response: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, ProviderError> {
+    let status = response.status();
+    let bytes = response
+        .body_mut()
+        .read_to_vec()
+        .map_err(|e| ProviderError::Http(e.to_string()))?;
+    if status.is_success() {
+        Ok(bytes)
+    } else {
+        Err(ProviderError::Rejected(services::rejection(status.as_u16(), &bytes)))
     }
+}
+
+fn http_error(error: ureq::Error) -> ProviderError {
+    ProviderError::Http(error.to_string())
 }
 
 fn build_agent(timeout: Duration) -> ureq::Agent {
@@ -583,6 +581,8 @@ fn build_agent(timeout: Duration) -> ureq::Agent {
     }
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        // `body` reads what the refusal says.
+        .http_status_as_error(false)
         .proxy(ureq::Proxy::try_from_env())
         .tls_config(tls.build())
         .build()
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(provider.transcribe(b"RIFF sound").unwrap(), "What did I miss?");
         let request = request.join().unwrap();
         assert!(request.starts_with("POST /v1/audio/transcriptions "), "{request}");
-        for part in ["name=\"model\"", "gpt-4o-mini-transcribe", "question.wav", "RIFF sound"] {
+        for part in ["name=\"model\"", "gpt-transcribe", "question.wav", "RIFF sound"] {
             assert!(request.contains(part), "{part} missing from {request}");
         }
     }
@@ -938,6 +938,6 @@ mod tests {
             ..OpenAiConfig::default()
         });
         let error = provider.synthesise("hello").unwrap_err();
-        assert_eq!(error, ProviderError::Rejected("HTTP 401 from provider".to_string()));
+        assert!(error.to_string().contains("HTTP 401"), "{error}");
     }
 }

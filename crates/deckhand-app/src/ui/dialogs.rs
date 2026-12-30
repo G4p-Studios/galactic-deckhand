@@ -3,7 +3,8 @@
 
 use super::form::Form;
 use super::*;
-use crate::settings::{Transcriber, VoiceEngine};
+use crate::settings::Transcriber;
+use deckhand_providers::services::ModelUse;
 
 struct Asking {
     dialog: Dialog,
@@ -79,71 +80,338 @@ fn saved(app: &App, result: Result<(), String>, what: &str) {
     }
 }
 
-pub fn provider(app: &App) {
+/// Every service's key, in one place.
+pub fn accounts(app: &App) {
     let settings = app.settings.borrow().clone();
-    let asking = Asking::new(app, "AI provider");
+    let asking = Asking::new(app, "Accounts and keys");
     let form = &asking.form;
     form.label(
-        "Used for summaries and answers. Any OpenAI compatible service works, including \
-         one on this PC. If yours needs no key, type anything as the key.",
+        "Fill in only the services you use. Keys are kept in Windows Credential Manager.",
     );
-    let base_url = form.text("Address", &settings.base_url, TextCtrlStyle::Default);
-    let model = form.text("Model", &settings.model, TextCtrlStyle::Default);
-    let key = asking.secret("API key", app.has_key.get());
+    let secret = |name, secret: Secret| (secret, asking.secret(name, secret.read().is_some()));
+    let openai = secret("OpenAI API key", Secret::OpenAiKey);
+    let account = form.text(
+        "Cloudflare account ID",
+        &settings.cloudflare_account,
+        TextCtrlStyle::Default,
+    );
+    let cloudflare = secret("Cloudflare API token", Secret::CloudflareToken);
+    let google = secret("Google Cloud API key", Secret::GoogleKey);
+    let aws_id = secret("Amazon Polly access key ID", Secret::AwsKeyId);
+    let aws_secret = secret("Amazon Polly secret access key", Secret::AwsSecret);
+    let region = form.text("Amazon Polly region", &settings.aws_region, TextCtrlStyle::Default);
+    let elevenlabs = secret("ElevenLabs API key", Secret::ElevenLabsKey);
+    let address = form.text(
+        "Address of another OpenAI compatible service, such as Ollama",
+        &settings.other_url,
+        TextCtrlStyle::Default,
+    );
+    let other = secret("Other service API key, if it needs one", Secret::OtherKey);
+    if !asking.run(&openai.1.0) {
+        return;
+    }
+    let mut result = Ok(());
+    for (secret, field) in [openai, cloudflare, google, aws_id, aws_secret, elevenlabs, other] {
+        result = result.and(store(secret, &field));
+    }
+    app.change(|settings| {
+        settings.cloudflare_account = account.get_value().trim().to_string();
+        settings.aws_region = region.get_value().trim().to_string();
+        settings.other_url = address.get_value().trim().to_string();
+    });
+    app.check_brain();
+    saved(app, result, "Accounts and keys");
+}
+
+/// Fills a combo box with a service's models, keeping what's typed in it.
+/// `turn` is the control's count of fills, so that a slow answer about the
+/// last service doesn't replace this one's.
+fn fill_models(
+    app: &App,
+    combo: ComboBox,
+    turn: &Rc<Cell<u64>>,
+    ask: impl FnOnce() -> Offers + Send + 'static,
+) {
+    turn.set(turn.get() + 1);
+    let (turn, mine) = (turn.clone(), turn.get());
+    empty(&combo);
+    app.ask_for(ask, move |app, offers| {
+        if turn.get() != mine {
+            return;
+        }
+        match offers {
+            Ok(offers) => {
+                let ids: Vec<&str> = offers.iter().map(|offer| offer.id.as_str()).collect();
+                let typed = combo.get_value();
+                combo.set_items(&ids);
+                combo.set_value(if typed.is_empty() { ids.first().unwrap_or(&"") } else { &typed });
+            }
+            Err(error) => app.notify(&format!("Couldn't list the models: {error}")),
+        }
+    });
+}
+
+/// Takes the choices out of a combo box, but not what's typed in it.
+fn empty(combo: &ComboBox) {
+    let typed = combo.get_value();
+    combo.clear();
+    combo.set_value(&typed);
+}
+
+const BRAINS: [(Brain, &str); 3] = [
+    (Brain::OpenAi, "OpenAI"),
+    (Brain::Cloudflare, "Cloudflare Workers AI"),
+    (Brain::Other, "Another service, or this PC, such as Ollama"),
+];
+
+pub fn provider(app: &App) {
+    // Changes are made here, and only kept if the dialog is saved.
+    let draft = Rc::new(RefCell::new(app.settings.borrow().clone()));
+    let asking = Asking::new(app, "Summaries and answers");
+    let form = &asking.form;
+    let brain = draft.borrow().brain;
+    let selected = BRAINS.iter().position(|(each, _)| *each == brain).unwrap_or(0);
+    let provider = form.choice("Provider", &BRAINS.map(|(_, name)| name), selected);
+    let model = form.combo("Model", draft.borrow_mut().brain_model());
+    let (secs, count) = {
+        let draft = draft.borrow();
+        (draft.summary_interval_secs, draft.summary_count)
+    };
     let minutes = form.spin(
         "Minutes between summaries, or 0 to turn off",
         (0, 120),
-        (settings.summary_interval_secs / 60) as i32,
+        (secs / 60) as i32,
     );
     let count = form.spin(
         "Missed messages that bring on a summary, or 0 to turn off",
         (0, 500),
-        settings.summary_count as i32,
+        count as i32,
     );
-    if !asking.run(&base_url) {
+    let turn = Rc::new(Cell::new(0));
+    let fill = {
+        let draft = draft.clone();
+        move |app: &App| {
+            let settings = draft.borrow().clone();
+            fill_models(app, model, &turn, move || brain_models(&settings));
+        }
+    };
+    fill(app);
+    provider.on_selection_changed({
+        let draft = draft.clone();
+        move |_| {
+            *draft.borrow_mut().brain_model() = model.get_value().trim().to_string();
+            let chosen = provider.get_selection().unwrap_or(0) as usize;
+            draft.borrow_mut().brain = BRAINS[chosen].0;
+            model.set_value(draft.borrow_mut().brain_model());
+            with_app(&fill);
+        }
+    });
+    let save = asking.run(&provider);
+    app.stop_asking();
+    if !save {
         return;
     }
-    let result = store(Secret::ProviderKey, &key);
-    app.has_key.set(Secret::ProviderKey.read().is_some());
+    *draft.borrow_mut().brain_model() = model.get_value().trim().to_string();
+    let draft = draft.borrow();
     app.change(|settings| {
-        settings.base_url = base_url.get_value().trim().to_string();
-        settings.model = model.get_value().trim().to_string();
+        settings.brain = draft.brain;
+        settings.openai_model = draft.openai_model.clone();
+        settings.cloudflare_model = draft.cloudflare_model.clone();
+        settings.other_model = draft.other_model.clone();
         settings.summary_interval_secs = minutes.value().max(0) as u64 * 60;
         settings.summary_count = count.value().max(0) as usize;
     });
-    saved(app, result, "AI provider");
+    app.check_brain();
+    if app.can_think.get() {
+        saved(app, Ok(()), "Summaries and answers");
+    } else {
+        app.problem(&format!("Saved, but it won't work yet. {}", app.brain_needs()));
+    }
+}
+
+fn brain_models(settings: &Settings) -> Offers {
+    let models = match settings.brain {
+        Brain::OpenAi => return openai_models(ModelUse::Chat),
+        Brain::Cloudflare if settings.cloudflare_account.is_empty() => {
+            return Err(format!("your Cloudflare account ID isn't saved. {ADD_KEY}"));
+        }
+        Brain::Cloudflare => services::cloudflare_models(
+            &settings.cloudflare_account,
+            &need(Secret::CloudflareToken, "Cloudflare API token")?,
+        ),
+        Brain::Other => services::compatible_models(
+            &settings.other_url,
+            &ApiKey::new(Secret::OtherKey.read().unwrap_or_default()),
+            ModelUse::Chat,
+        ),
+    };
+    models.map_err(|e| e.to_string())
+}
+
+fn openai_models(purpose: ModelUse) -> Offers {
+    services::compatible_models(OPENAI, &need(Secret::OpenAiKey, "OpenAI key")?, purpose)
+        .map_err(|e| e.to_string())
+}
+
+/// A key that has to be there.
+fn need(secret: Secret, name: &str) -> Result<ApiKey, String> {
+    secret
+        .read()
+        .map(ApiKey::new)
+        .ok_or_else(|| format!("your {name} isn't saved. {ADD_KEY}"))
+}
+
+const ENGINES: [(VoiceEngine, &str); 7] = [
+    (VoiceEngine::Windows, "A Windows voice"),
+    (VoiceEngine::ScreenReader, "My screen reader"),
+    (VoiceEngine::OpenAi, "OpenAI"),
+    (VoiceEngine::Google, "Google Cloud"),
+    (VoiceEngine::Polly, "Amazon Polly"),
+    (VoiceEngine::ElevenLabs, "ElevenLabs"),
+    (VoiceEngine::Other, "Another OpenAI compatible service"),
+];
+
+/// The voices an engine has. An empty id is the engine's own choice.
+fn engine_voices(settings: &Settings) -> Offers {
+    let own = |label: &str| Offer { id: String::new(), label: label.to_string() };
+    let named = |name: &str| Offer { id: name.to_string(), label: name.to_string() };
+    let offers = match settings.voice_engine {
+        VoiceEngine::ScreenReader => return Ok(vec![own("Your screen reader's own voice")]),
+        VoiceEngine::Other => return Ok(vec![own("Type the voice's name below")]),
+        VoiceEngine::Windows => {
+            let mut voices = vec![own("Windows default")];
+            voices.extend(crate::voice::windows_voices().iter().map(|name| named(name)));
+            return Ok(voices);
+        }
+        VoiceEngine::OpenAi => return Ok(services::OPENAI_VOICES.map(named).to_vec()),
+        VoiceEngine::Google => GoogleVoice::new(need(Secret::GoogleKey, "Google Cloud key")?, "")
+            .voices()
+            .map(|voices| std::iter::once(own("Google's choice")).chain(voices).collect()),
+        VoiceEngine::Polly => {
+            let id = need(Secret::AwsKeyId, "Amazon Polly access key ID")?;
+            let secret = need(Secret::AwsSecret, "Amazon Polly secret access key")?;
+            Polly::new(id, secret, &settings.aws_region, "").voices()
+        }
+        VoiceEngine::ElevenLabs => {
+            ElevenLabs::new(need(Secret::ElevenLabsKey, "ElevenLabs key")?, "", "").voices()
+        }
+    };
+    offers.map_err(|e| e.to_string())
+}
+
+fn speech_models(settings: &Settings) -> Offers {
+    match settings.voice_engine {
+        VoiceEngine::OpenAi => openai_models(ModelUse::Speech),
+        VoiceEngine::ElevenLabs => ElevenLabs::new(need(Secret::ElevenLabsKey, "ElevenLabs key")?, "", "")
+            .models()
+            .map_err(|e| e.to_string()),
+        VoiceEngine::Other => services::compatible_models(
+            &settings.other_url,
+            &ApiKey::new(Secret::OtherKey.read().unwrap_or_default()),
+            ModelUse::Speech,
+        )
+        .map_err(|e| e.to_string()),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The Voice dialog's controls that depend on the engine.
+struct VoiceControls {
+    draft: RefCell<Settings>,
+    /// The voices by id. `None` is a row that isn't one, such as "Loading".
+    list: QuietList<Option<String>>,
+    typed: TextCtrl,
+    model: ComboBox,
+    rate: SpinCtrl,
+    voices_turn: Cell<u64>,
+    models_turn: Rc<Cell<u64>>,
+}
+
+impl VoiceControls {
+    /// Puts what's chosen into the draft.
+    fn keep(&self) {
+        let mut draft = self.draft.borrow_mut();
+        draft.windows_voice_rate = self.rate.value();
+        let voice = if draft.voice_engine == VoiceEngine::Other {
+            Some(self.typed.get_value().trim().to_string())
+        } else {
+            self.list.selected().flatten()
+        };
+        if let (Some(voice), Some(slot)) = (voice, draft.voice()) {
+            *slot = voice;
+        }
+        if let Some(model) = draft.speech_model() {
+            *model = self.model.get_value().trim().to_string();
+        }
+    }
+
+    /// Shows the draft's engine, and asks it for its voices and models.
+    fn show(self: &Rc<Self>, app: &App) {
+        let settings = {
+            let mut draft = self.draft.borrow_mut();
+            let engine = draft.voice_engine;
+            self.rate.enable(engine == VoiceEngine::Windows);
+            self.typed.enable(engine == VoiceEngine::Other);
+            self.typed.set_value(&draft.other_voice.clone());
+            let model = draft.speech_model().cloned();
+            self.model.enable(model.is_some());
+            self.model.set_value(model.as_deref().unwrap_or(""));
+            draft.clone()
+        };
+        let row = |text: &str| vec![(None, text.to_string())];
+        self.list.update_labelled(row("Loading voices"), Select::Start);
+        let mine = self.voices_turn.get() + 1;
+        self.voices_turn.set(mine);
+        let controls = self.clone();
+        let asked = settings.clone();
+        app.ask_for(
+            move || engine_voices(&asked),
+            move |app, offers| {
+                if controls.voices_turn.get() != mine {
+                    return;
+                }
+                match offers {
+                    Ok(offers) => {
+                        let rows = offers.into_iter().map(|o| (Some(o.id), o.label)).collect();
+                        let chosen = controls.draft.borrow_mut().voice().cloned();
+                        let chosen = Select::Key(Some(chosen.unwrap_or_default()));
+                        controls.list.update_labelled(rows, chosen);
+                    }
+                    Err(error) => {
+                        let text = format!("No voices: {error}");
+                        controls.list.update_labelled(row(&text), Select::Start);
+                        app.notify(&text);
+                    }
+                }
+            },
+        );
+        if self.model.is_enabled() {
+            fill_models(app, self.model, &self.models_turn, move || speech_models(&settings));
+        } else {
+            empty(&self.model);
+        }
+    }
 }
 
 pub fn voice(app: &App) {
     let settings = app.settings.borrow().clone();
     let asking = Asking::new(app, "Voice");
     let form = &asking.form;
-    let engine = form.choice(
-        "Speak with",
-        &["A Windows voice", "The AI provider"],
-        (settings.voice_engine == VoiceEngine::Provider) as usize,
-    );
+    let selected = ENGINES
+        .iter()
+        .position(|(engine, _)| *engine == settings.voice_engine)
+        .unwrap_or(0);
+    let engine = form.choice("Speak with", &ENGINES.map(|(_, name)| name), selected);
     // A list rather than a combo box, which takes far too long to fill for
     // someone with over a thousand voices.
-    let windows_voice = form.list::<String>("Windows voice", 1);
-    windows_voice.set_min_size(Size::new(-1, 160));
-    let mut rows = vec![(String::new(), "Windows default".to_string())];
-    rows.extend(crate::voice::windows_voices().into_iter().map(|name| (name.clone(), name)));
-    windows_voice.update_labelled(rows, Select::Key(settings.windows_voice.clone()));
+    let list = form.list("Voice", 1);
+    list.set_min_size(Size::new(-1, 160));
+    let typed = form.text("Voice name, for another service", "", TextCtrlStyle::Default);
+    let model = form.combo("Speech model", "");
     let rate = form.spin(
         "Windows voice speed, from -10 to 10",
         (-10, 10),
         settings.windows_voice_rate,
-    );
-    let speech_model = form.text(
-        "AI provider's speech model",
-        &settings.speech_model,
-        TextCtrlStyle::Default,
-    );
-    let speech_voice = form.text(
-        "AI provider's voice",
-        &settings.speech_voice,
-        TextCtrlStyle::Default,
     );
     let queue_length = form.spin(
         "Most messages waiting to be read",
@@ -155,24 +423,38 @@ pub fn voice(app: &App) {
         (0, 3600),
         settings.catch_up_secs as i32,
     );
-    if !asking.run(&engine) {
+    let controls = Rc::new(VoiceControls {
+        draft: RefCell::new(settings),
+        list,
+        typed,
+        model,
+        rate,
+        voices_turn: Cell::new(0),
+        models_turn: Rc::new(Cell::new(0)),
+    });
+    controls.show(app);
+    engine.on_selection_changed({
+        let controls = controls.clone();
+        move |_| {
+            controls.keep();
+            let chosen = engine.get_selection().unwrap_or(0) as usize;
+            controls.draft.borrow_mut().voice_engine = ENGINES[chosen].0;
+            with_app(|app| controls.show(app));
+        }
+    });
+    let save = asking.run(&engine);
+    app.stop_asking();
+    if !save {
         return;
     }
-    let provider = engine.get_selection() == Some(1);
-    app.change(|settings| {
-        settings.voice_engine =
-            if provider { VoiceEngine::Provider } else { VoiceEngine::Windows };
-        settings.windows_voice = windows_voice.selected().unwrap_or_default();
-        settings.windows_voice_rate = rate.value();
-        settings.speech_model = speech_model.get_value().trim().to_string();
-        settings.speech_voice = speech_voice.get_value().trim().to_string();
-        settings.queue_length = queue_length.value().max(1) as usize;
-        settings.catch_up_secs = catch_up.value().max(0) as u64;
-    });
-    if provider && !app.has_key.get() {
-        app.problem("Voice saved, but it needs an API key. Add one with File, AI provider.");
-    } else {
-        saved(app, Ok(()), "Voice");
+    controls.keep();
+    let mut settings = controls.draft.borrow().clone();
+    settings.queue_length = queue_length.value().max(1) as usize;
+    settings.catch_up_secs = catch_up.value().max(0) as u64;
+    app.change(|current| *current = settings);
+    match app.make_voice() {
+        Ok(_) => saved(app, Ok(()), "Voice"),
+        Err(why) => app.problem(&format!("Saved, but it won't speak yet. {why}")),
     }
 }
 
@@ -183,8 +465,8 @@ pub fn speech_to_text(app: &App) {
     let form = &asking.form;
     let transcriber = form.choice(
         "Turn what you say into words with",
-        &["This PC, free and private", "The AI provider, for a small charge"],
-        (settings.transcriber == Transcriber::Provider) as usize,
+        &["This PC, free and private", "OpenAI, for a small charge"],
+        (settings.transcriber == Transcriber::OpenAi) as usize,
     );
     let labels = MODELS.each_ref().map(|model| {
         let state = if model.is_downloaded() { ", downloaded" } else { "" };
@@ -192,22 +474,30 @@ pub fn speech_to_text(app: &App) {
     });
     let labels = labels.each_ref().map(String::as_str);
     let model = form.choice("Model on this PC, for English", &labels, settings.whisper_model);
-    let online = form.text(
-        "AI provider's model",
-        &settings.transcription_model,
-        TextCtrlStyle::Default,
-    );
-    if !asking.run(&transcriber) {
+    let online = form.combo("OpenAI's model", &settings.openai_transcription_model);
+    // Without a key there's nothing to list, and no need to say so to someone
+    // who uses this PC.
+    if Secret::OpenAiKey.read().is_some() {
+        let turn = Rc::new(Cell::new(0));
+        fill_models(app, online, &turn, || openai_models(ModelUse::Transcription));
+    }
+    let save = asking.run(&transcriber);
+    app.stop_asking();
+    if !save {
         return;
     }
     let provider = transcriber.get_selection() == Some(1);
     app.change(|settings| {
         settings.transcriber =
-            if provider { Transcriber::Provider } else { Transcriber::ThisPc };
+            if provider { Transcriber::OpenAi } else { Transcriber::ThisPc };
         settings.whisper_model = model.get_selection().unwrap_or(0) as usize;
-        settings.transcription_model = online.get_value().trim().to_string();
+        settings.openai_transcription_model = online.get_value().trim().to_string();
     });
-    saved(app, Ok(()), "Speech to text");
+    if provider && Secret::OpenAiKey.read().is_none() {
+        app.problem(&format!("Saved, but it needs your OpenAI key. {ADD_KEY}"));
+    } else {
+        saved(app, Ok(()), "Speech to text");
+    }
     if !provider && !app.whisper_model().is_downloaded() {
         offer_download(app);
     }

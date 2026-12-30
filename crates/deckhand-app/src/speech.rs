@@ -122,6 +122,15 @@ pub fn announce(text: &str, interrupt: bool) {
     });
 }
 
+/// Has NVDA or JAWS stop talking.
+pub fn stop() {
+    READER.with(|reader| {
+        if let Some(reader) = reader.borrow().as_ref() {
+            let _ = reader.stop();
+        }
+    });
+}
+
 /// Whether the window in front is one of Deckhand's.
 pub fn in_front() -> bool {
     let mut process = 0;

@@ -10,7 +10,7 @@ use crate::audio::Audio;
 use crate::clock::{file_stamp, now_secs};
 use crate::microphone::{self, Heard};
 use crate::session::Session;
-use crate::settings::{self, ReadingMode, Secret, Settings, Transcriber, VoiceEngine};
+use crate::settings::{self, Brain, ReadingMode, Secret, Settings, Transcriber, VoiceEngine};
 use crate::sources::{self, SourceEvent, SourceName};
 use crate::speech;
 use crate::voice::{self, Speech, Voice};
@@ -21,10 +21,14 @@ use deckhand_providers::{
     ApiKey, BrainProvider, Completion, OpenAiCompatible, OpenAiConfig, Pricing, ProviderError,
     Purpose, TranscribeProvider, record_completion,
 };
+use deckhand_providers::services::{
+    self, ElevenLabs, GoogleVoice, Offer, OpenAiVoice, Polly, cloudflare_address,
+};
 use deckhand_sounds::{SoundEvent, SoundPack};
 use form::Form;
 use quiet_list::{QuietList, Select};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -47,11 +51,19 @@ const ID_MASTODON: Id = 6003;
 const ID_EXIT: Id = 6004;
 const ID_HOTKEY: Id = 6005;
 const ID_SPEECH_TO_TEXT: Id = 6006;
+const ID_ACCOUNTS: Id = 6007;
 const ID_START: Id = 6010;
 const ID_CHECK_IN: Id = 6011;
 const ID_STOP: Id = 6012;
 const ID_TALK: Id = 6013;
 const ID_TAB_FIRST: Id = 6020; // ..=6025
+
+const OPENAI: &str = "https://api.openai.com/v1";
+const ADD_KEY: &str = "Add it with File, Accounts and keys.";
+
+/// A service's voices or models, or what went wrong getting them.
+type Offers = Result<Vec<Offer>, String>;
+type OffersTaker = Box<dyn FnOnce(&App, Offers)>;
 
 /// What the worker threads send.
 enum Event {
@@ -71,6 +83,8 @@ enum Event {
     /// How far through the speech model's download is, in percent.
     Downloaded(u32),
     DownloadOver(Result<(), String>),
+    /// What `App::ask_for` asked for, with its number.
+    Offers(u64, Offers),
 }
 
 /// What Deckhand's voice is doing.
@@ -80,7 +94,8 @@ enum Talking {
     Preparing(u64, SpokenLine),
     /// Playing it.
     Aloud,
-    /// It couldn't be played, so it's only being shown, until then.
+    /// The screen reader has it, or it couldn't be played and is only being
+    /// shown. Either way, until then.
     Shown(Instant),
 }
 
@@ -120,7 +135,11 @@ pub struct App {
     question_number: Cell<u64>,
     /// Whether a speech model is being downloaded.
     downloading: Cell<bool>,
-    has_key: Cell<bool>,
+    /// The open dialog's questions to services that aren't answered yet.
+    asked: RefCell<HashMap<u64, OffersTaker>>,
+    last_asked: Cell<u64>,
+    /// Whether summaries and answers have what they need.
+    can_think: Cell<bool>,
     /// Whether a summary is being written.
     summarising: Cell<bool>,
     no_summary_before: Cell<u64>,
@@ -352,11 +371,9 @@ impl App {
         self.sound(SoundEvent::Start);
         let names: Vec<&str> = connecting.iter().map(|name| name.label()).collect();
         self.notify(&format!("Stream started. Connecting to {}.", names.join(" and ")));
-        if self.settings.borrow().reading_mode != ReadingMode::EveryMessage && !self.has_key.get()
+        if self.settings.borrow().reading_mode != ReadingMode::EveryMessage && !self.can_think.get()
         {
-            self.notify(
-                "There won't be any summaries without an API key. Add one with File, AI provider.",
-            );
+            self.notify(&format!("There won't be any summaries. {}", self.brain_needs()));
         }
     }
 
@@ -443,12 +460,20 @@ impl App {
     /// Stops the voice and empties the queue. Returns how many lines were
     /// waiting.
     fn silence(&self) -> usize {
+        self.hush();
+        self.session.borrow_mut().stop_talking()
+    }
+
+    /// Cuts off the line being spoken.
+    fn hush(&self) {
         *self.talking.borrow_mut() = Talking::Nothing;
         self.audio.borrow_mut().stop_talking();
+        if self.settings.borrow().voice_engine == VoiceEngine::ScreenReader {
+            speech::stop();
+        }
         if let Some(overlay) = &self.overlay {
             overlay.clear();
         }
-        self.session.borrow_mut().stop_talking()
     }
 
     fn stop_talking(&self) {
@@ -465,21 +490,138 @@ impl App {
         self.notify(&text);
     }
 
+    /// What writes summaries and answers, if it has what it needs.
     fn provider_config(&self) -> Option<OpenAiConfig> {
-        let settings = self.settings.borrow();
+        let mut settings = self.settings.borrow().clone();
+        let key = |secret: Secret| secret.read().map(ApiKey::new);
+        let (base_url, api_key) = match settings.brain {
+            Brain::OpenAi => (OPENAI.to_string(), key(Secret::OpenAiKey)?),
+            Brain::Cloudflare if settings.cloudflare_account.is_empty() => return None,
+            Brain::Cloudflare => {
+                (cloudflare_address(&settings.cloudflare_account), key(Secret::CloudflareToken)?)
+            }
+            Brain::Other if settings.other_url.is_empty() => return None,
+            // A server on this PC seldom needs a key, but one has to be sent.
+            Brain::Other => (
+                settings.other_url.clone(),
+                key(Secret::OtherKey).unwrap_or_else(|| ApiKey::new("none")),
+            ),
+        };
+        let model = settings.brain_model().clone();
+        if model.is_empty() {
+            return None;
+        }
         Some(OpenAiConfig {
-            api_key: ApiKey::new(Secret::ProviderKey.read()?),
-            base_url: settings.base_url.clone(),
-            model: settings.model.clone(),
-            transcription_model: settings.transcription_model.clone(),
-            tts_model: settings.speech_model.clone(),
-            tts_voice: settings.speech_voice.clone(),
+            api_key,
+            base_url,
+            model,
             pricing: Pricing {
                 input_cents_per_million: settings.input_cents_per_million,
                 output_cents_per_million: settings.output_cents_per_million,
             },
             ..OpenAiConfig::default()
         })
+    }
+
+    fn check_brain(&self) {
+        self.can_think.set(self.provider_config().is_some());
+    }
+
+    /// What to do about `provider_config` having nothing.
+    fn brain_needs(&self) -> &'static str {
+        match self.settings.borrow().brain {
+            Brain::OpenAi => {
+                "This needs an OpenAI key. Add it with File, Accounts and keys, or choose \
+                 another provider with File, Summaries and answers."
+            }
+            Brain::Cloudflare => {
+                "This needs your Cloudflare account ID and API token. Add them with File, \
+                 Accounts and keys."
+            }
+            Brain::Other => {
+                "This needs a model. Choose one with File, Summaries and answers."
+            }
+        }
+    }
+
+    /// The voice in use, `None` for the screen reader's, or what it needs.
+    fn make_voice(&self) -> Result<Option<Voice>, String> {
+        let settings = self.settings.borrow();
+        let key = |secret: Secret, name: &str| {
+            let missing = || format!("The voice needs your {name}. {ADD_KEY}");
+            secret.read().map(ApiKey::new).ok_or_else(missing)
+        };
+        Ok(Some(match settings.voice_engine {
+            VoiceEngine::ScreenReader => return Ok(None),
+            VoiceEngine::Windows => Voice::Windows {
+                name: settings.windows_voice.clone(),
+                rate: settings.windows_voice_rate,
+            },
+            VoiceEngine::OpenAi => Voice::Service(Box::new(OpenAiVoice::new(
+                key(Secret::OpenAiKey, "OpenAI key")?,
+                &settings.openai_speech_model,
+                &settings.openai_voice,
+            ))),
+            VoiceEngine::Google => Voice::Service(Box::new(GoogleVoice::new(
+                key(Secret::GoogleKey, "Google Cloud key")?,
+                &settings.google_voice,
+            ))),
+            VoiceEngine::Polly => Voice::Service(Box::new(Polly::new(
+                key(Secret::AwsKeyId, "Amazon Polly access key ID")?,
+                key(Secret::AwsSecret, "Amazon Polly secret access key")?,
+                &settings.aws_region,
+                &settings.polly_voice,
+            ))),
+            VoiceEngine::ElevenLabs => {
+                let key = key(Secret::ElevenLabsKey, "ElevenLabs key")?;
+                if settings.elevenlabs_voice.is_empty() {
+                    return Err("Choose an ElevenLabs voice with File, Voice.".into());
+                }
+                Voice::Service(Box::new(ElevenLabs::new(
+                    key,
+                    &settings.elevenlabs_voice,
+                    &settings.elevenlabs_model,
+                )))
+            }
+            VoiceEngine::Other => {
+                Voice::Service(Box::new(OpenAiCompatible::new(OpenAiConfig {
+                    api_key: ApiKey::new(
+                        Secret::OtherKey.read().unwrap_or_else(|| "none".to_string()),
+                    ),
+                    base_url: settings.other_url.clone(),
+                    tts_model: settings.other_speech_model.clone(),
+                    tts_voice: settings.other_voice.clone(),
+                    ..OpenAiConfig::default()
+                })))
+            }
+        }))
+    }
+
+    /// Asks a service something on a worker thread, for the open dialog.
+    fn ask_for(
+        &self,
+        ask: impl FnOnce() -> Offers + Send + 'static,
+        take: impl FnOnce(&App, Offers) + 'static,
+    ) {
+        let number = self.last_asked.get() + 1;
+        self.last_asked.set(number);
+        self.asked.borrow_mut().insert(number, Box::new(take));
+        let send = self.send.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(Event::Offers(number, ask()));
+        });
+    }
+
+    /// Forgets what was asked, as the dialog that wanted it has closed.
+    fn stop_asking(&self) {
+        self.asked.borrow_mut().clear();
+    }
+
+    fn offered(&self, number: u64, offers: Offers) {
+        let take = self.asked.borrow_mut().remove(&number);
+        if let Some(take) = take {
+            take(self, offers);
+        }
     }
 
     /// Moves on to the next line once the last is over.
@@ -510,42 +652,46 @@ impl App {
         self.line_number.set(number);
         let text = line.text.clone();
         *self.talking.borrow_mut() = Talking::Preparing(number, line);
-        let engine = self.settings.borrow().voice_engine;
-        let voice = match engine {
-            VoiceEngine::Windows => {
-                let settings = self.settings.borrow();
-                Voice::Windows {
-                    name: settings.windows_voice.clone(),
-                    rate: settings.windows_voice_rate,
-                }
+        match self.make_voice() {
+            Ok(Some(voice)) => {
+                let _ = self.voice.send(voice::Request { id: number, text, voice });
             }
-            VoiceEngine::Provider => match self.provider_config() {
-                Some(config) => Voice::Provider(config),
-                None => {
-                    let why = "The AI provider's voice needs an API key. Add one with File, \
-                               AI provider, or choose a Windows voice with File, Voice.";
-                    return self.speech_ready(number, Err(why.into()));
-                }
-            },
-        };
-        let _ = self.voice.send(voice::Request { id: number, text, voice });
+            Ok(None) => {
+                speech::announce(&text, false);
+                self.line_begins(number, Ok(false));
+            }
+            Err(why) => self.line_begins(number, Err(why)),
+        }
     }
 
-    /// A line's sound is ready, or couldn't be made. Either way the line is
-    /// shown as subtitles.
+    fn is_preparing(&self, number: u64) -> bool {
+        matches!(&*self.talking.borrow(), Talking::Preparing(id, _) if *id == number)
+    }
+
+    /// A line's sound is ready, or couldn't be made.
     fn speech_ready(&self, number: u64, speech: Result<Speech, String>) {
+        // The service charges for it, wanted or not.
+        if let Ok(speech) = &speech
+            && speech.billed_characters > 0
+        {
+            self.usage.borrow_mut().record_tts(speech.billed_characters);
+            self.show_usage();
+        }
+        // It may have been told to stop in the meantime.
+        if self.is_preparing(number) {
+            let played = speech.and_then(|speech| self.audio.borrow_mut().say(&speech.sound));
+            self.line_begins(number, played.map(|()| true));
+        }
+    }
+
+    /// Shows a line as subtitles as it's spoken, or in place of speaking it.
+    /// `played` says whether Deckhand is playing it, rather than the screen
+    /// reader, which doesn't say when it's done.
+    fn line_begins(&self, number: u64, played: Result<bool, String>) {
         let line = match &*self.talking.borrow() {
             Talking::Preparing(id, line) if *id == number => line.clone(),
-            // It was told to stop in the meantime.
             _ => return,
         };
-        let played = speech.and_then(|speech| {
-            if speech.billed_characters > 0 {
-                self.usage.borrow_mut().record_tts(speech.billed_characters);
-                self.show_usage();
-            }
-            self.audio.borrow_mut().say(&speech.sound)
-        });
         if let Some(event) = SoundEvent::for_kind(line.kind) {
             self.sound(event);
         }
@@ -554,15 +700,15 @@ impl App {
         {
             overlay.show_line(&line);
         }
+        // Long enough to read or hear: about 15 characters a second.
+        let time = Duration::from_millis((line.text.chars().count() as u64 * 66).max(1000));
+        *self.talking.borrow_mut() = match played {
+            Ok(true) => Talking::Aloud,
+            _ => Talking::Shown(Instant::now() + time),
+        };
         match played {
-            Ok(()) => {
-                *self.talking.borrow_mut() = Talking::Aloud;
-                self.voice_problem.borrow_mut().clear();
-            }
+            Ok(_) => self.voice_problem.borrow_mut().clear(),
             Err(error) => {
-                // Long enough to read: about 15 characters a second.
-                let time = Duration::from_millis((line.text.chars().count() as u64 * 66).max(1000));
-                *self.talking.borrow_mut() = Talking::Shown(Instant::now() + time);
                 if self.voice_problem.replace(error.clone()) != error {
                     self.problem(&error);
                 }
@@ -607,28 +753,25 @@ impl App {
             self.close_microphone();
             return self.notify("Got it");
         }
-        if !self.has_key.get() {
-            return self
-                .problem("Talking to Deckhand needs an API key. Add one with File, AI provider.");
+        if !self.can_think.get() {
+            return self.problem(self.brain_needs());
         }
         if self.settings.borrow().transcriber == Transcriber::ThisPc {
             if !whisper::supported() {
                 return self.problem(
-                    "This PC's processor is too old for speech to text. Choose the AI provider \
-                     with File, Speech to text.",
+                    "This PC's processor is too old for speech to text. Choose OpenAI with \
+                     File, Speech to text.",
                 );
             }
             if !self.whisper_model().is_downloaded() {
                 return dialogs::offer_download(self);
             }
+        } else if Secret::OpenAiKey.read().is_none() {
+            return self.problem(&format!("Hearing you needs your OpenAI key. {ADD_KEY}"));
         }
         // Only the line being spoken is cut off. The rest waits.
-        *self.talking.borrow_mut() = Talking::Nothing;
-        self.audio.borrow_mut().stop_talking();
+        self.hush();
         self.session.borrow_mut().queue.interrupt_current();
-        if let Some(overlay) = &self.overlay {
-            overlay.clear();
-        }
         let number = self.question_number.get() + 1;
         self.question_number.set(number);
         let stop = Arc::new(AtomicBool::new(false));
@@ -666,8 +809,12 @@ impl App {
             ),
             Heard::Failed(error) => self.problem(&format!("{error}.")),
             Heard::Recording { samples, rate } => {
-                let Some(config) = self.provider_config() else { return };
-                let online = self.settings.borrow().transcriber == Transcriber::Provider;
+                let online = self.settings.borrow().transcriber == Transcriber::OpenAi;
+                let config = OpenAiConfig {
+                    api_key: ApiKey::new(Secret::OpenAiKey.read().unwrap_or_default()),
+                    transcription_model: self.settings.borrow().openai_transcription_model.clone(),
+                    ..OpenAiConfig::default()
+                };
                 let model = self.whisper_model();
                 let send = self.send.clone();
                 std::thread::spawn(move || {
@@ -751,10 +898,7 @@ impl App {
         }
         let Some(config) = self.provider_config() else {
             if asked {
-                self.problem(
-                    "Checking in needs an API key. Add one with File, AI provider. \
-                     What you missed is kept.",
-                );
+                self.problem(&format!("{} What you missed is kept.", self.brain_needs()));
             }
             return;
         };
@@ -773,8 +917,7 @@ impl App {
             return self.notify("Type your question in Speak text first");
         }
         let Some(config) = self.provider_config() else {
-            return self
-                .problem("Asking Deckhand needs an API key. Add one with File, AI provider.");
+            return self.problem(self.brain_needs());
         };
         self.w.main.text.set_value("");
         self.notify("Asking");
@@ -832,6 +975,7 @@ impl App {
                 Event::TalkKey => self.talk(),
                 Event::Microphone(number, heard) => self.heard(number, heard),
                 Event::Question(words, minutes) => self.question(words, minutes),
+                Event::Offers(number, offers) => self.offered(number, offers),
                 Event::Downloaded(percent) => self.downloaded(percent),
                 Event::DownloadOver(result) => {
                     self.downloading.set(false);
@@ -852,7 +996,7 @@ impl App {
         }
         let now = now_secs();
         if self.stream.borrow().is_some()
-            && self.has_key.get()
+            && self.can_think.get()
             && now >= self.no_summary_before.get()
             && self.session.borrow().summary_due(now)
         {
@@ -881,6 +1025,7 @@ impl App {
 
     fn command(&self, id: Id) {
         match id {
+            ID_ACCOUNTS => dialogs::accounts(self),
             ID_PROVIDER => dialogs::provider(self),
             ID_VOICE => dialogs::voice(self),
             ID_MASTODON => dialogs::mastodon(self),
@@ -904,7 +1049,8 @@ impl App {
 
 fn menu_bar() -> MenuBar {
     let file = Menu::builder()
-        .append_item(ID_PROVIDER, "&AI provider...", "")
+        .append_item(ID_ACCOUNTS, "Accounts and &keys...", "")
+        .append_item(ID_PROVIDER, "Summaries and &answers...", "")
         .append_item(ID_VOICE, "&Voice...", "")
         .append_item(ID_SPEECH_TO_TEXT, "&Speech to text...", "")
         .append_item(ID_MASTODON, "&Mastodon account...", "")
@@ -995,7 +1141,9 @@ pub fn build() {
         listening: RefCell::new(None),
         question_number: Cell::new(0),
         downloading: Cell::new(false),
-        has_key: Cell::new(Secret::ProviderKey.read().is_some()),
+        asked: RefCell::new(HashMap::new()),
+        last_asked: Cell::new(0),
+        can_think: Cell::new(false),
         summarising: Cell::new(false),
         no_summary_before: Cell::new(0),
         voice_problem: RefCell::new(String::new()),
@@ -1006,6 +1154,7 @@ pub fn build() {
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     app.show_sources();
     app.show_usage();
+    app.check_brain();
 
     // `call_after` lets the menu finish closing before a dialog opens.
     frame.on_menu_selected(|event| {

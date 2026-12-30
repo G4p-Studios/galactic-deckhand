@@ -65,6 +65,14 @@ impl Form {
         choice
     }
 
+    /// A combo box that can be typed in, for a model's name.
+    pub fn combo(&self, name: &str, value: &str) -> ComboBox {
+        self.label(name);
+        let combo = ComboBox::builder(&self.panel).with_value(value).build();
+        self.add(&combo, name);
+        combo
+    }
+
     pub fn spin(&self, name: &str, (min, max): (i32, i32), value: i32) -> SpinCtrl {
         self.label(name);
         let spin = SpinCtrl::builder(&self.panel)

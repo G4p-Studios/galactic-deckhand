@@ -37,14 +37,31 @@ impl From<Snark> for deckhand_core::SnarkLevel {
     }
 }
 
+/// What writes summaries and answers.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum Brain {
+    #[default]
+    OpenAi,
+    Cloudflare,
+    /// Anything that speaks OpenAI's language, such as Ollama.
+    Other,
+}
+
 /// What speaks as Deckhand.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 pub enum VoiceEngine {
     /// A voice installed in Windows: free, and works without a key.
     #[default]
     Windows,
-    /// The AI provider's speech endpoint.
-    Provider,
+    /// The streamer's own NVDA, JAWS or Narrator.
+    ScreenReader,
+    #[serde(alias = "Provider")]
+    OpenAi,
+    Google,
+    Polly,
+    ElevenLabs,
+    /// Anything with OpenAI's old speech endpoint, such as a local server.
+    Other,
 }
 
 /// What turns the streamer's speech into words.
@@ -53,7 +70,8 @@ pub enum Transcriber {
     /// Whisper, which is free and needs its model downloaded.
     #[default]
     ThisPc,
-    Provider,
+    #[serde(alias = "Provider")]
+    OpenAi,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -91,13 +109,18 @@ pub struct Settings {
     /// The global hotkey for talking to Deckhand, or "none".
     pub talk_hotkey: String,
 
-    pub base_url: String,
-    pub model: String,
+    pub brain: Brain,
+    pub openai_model: String,
+    pub cloudflare_account: String,
+    pub cloudflare_model: String,
+    /// The address of the other OpenAI compatible service, which the brain
+    /// and the voice can both use.
+    pub other_url: String,
+    pub other_model: String,
     pub transcriber: Transcriber,
     /// Which of `whisper::MODELS` to use.
     pub whisper_model: usize,
-    /// The AI provider's model for it.
-    pub transcription_model: String,
+    pub openai_transcription_model: String,
     pub input_cents_per_million: f64,
     pub output_cents_per_million: f64,
     pub summary_interval_secs: u64,
@@ -107,8 +130,16 @@ pub struct Settings {
     /// Empty for the Windows default voice.
     pub windows_voice: String,
     pub windows_voice_rate: i32,
-    pub speech_model: String,
-    pub speech_voice: String,
+    pub openai_voice: String,
+    pub openai_speech_model: String,
+    pub google_voice: String,
+    /// The voice and its engine, such as "Amy/neural".
+    pub polly_voice: String,
+    pub aws_region: String,
+    pub elevenlabs_voice: String,
+    pub elevenlabs_model: String,
+    pub other_voice: String,
+    pub other_speech_model: String,
 
     pub queue_length: usize,
     pub catch_up_secs: u64,
@@ -139,11 +170,16 @@ impl Default for Settings {
             sound_pack: "Default".into(),
             microphone: String::new(),
             talk_hotkey: "Ctrl+Alt+Shift+D".into(),
-            base_url: provider.base_url,
-            model: provider.model,
+            brain: Brain::default(),
+            openai_model: provider.model,
+            cloudflare_account: String::new(),
+            cloudflare_model: "@cf/google/gemma-4-26b-a4b-it".into(),
+            // Ollama's.
+            other_url: "http://localhost:11434/v1".into(),
+            other_model: String::new(),
             transcriber: Transcriber::default(),
             whisper_model: 0,
-            transcription_model: provider.transcription_model,
+            openai_transcription_model: provider.transcription_model,
             input_cents_per_million: 0.0,
             output_cents_per_million: 0.0,
             summary_interval_secs: 300,
@@ -151,8 +187,15 @@ impl Default for Settings {
             voice_engine: VoiceEngine::default(),
             windows_voice: String::new(),
             windows_voice_rate: 0,
-            speech_model: provider.tts_model,
-            speech_voice: provider.tts_voice,
+            openai_voice: "marin".into(),
+            openai_speech_model: "gpt-realtime-2.1-mini".into(),
+            google_voice: String::new(),
+            polly_voice: "Amy/neural".into(),
+            aws_region: "us-east-1".into(),
+            elevenlabs_voice: String::new(),
+            elevenlabs_model: "eleven_flash_v2_5".into(),
+            other_voice: String::new(),
+            other_speech_model: String::new(),
             queue_length: 20,
             catch_up_secs: 120,
         }
@@ -165,6 +208,39 @@ pub fn folder() -> PathBuf {
 }
 
 impl Settings {
+    /// The voice chosen for the engine in use, as the engine calls it. A
+    /// screen reader has its own.
+    pub fn voice(&mut self) -> Option<&mut String> {
+        Some(match self.voice_engine {
+            VoiceEngine::ScreenReader => return None,
+            VoiceEngine::Windows => &mut self.windows_voice,
+            VoiceEngine::OpenAi => &mut self.openai_voice,
+            VoiceEngine::Google => &mut self.google_voice,
+            VoiceEngine::Polly => &mut self.polly_voice,
+            VoiceEngine::ElevenLabs => &mut self.elevenlabs_voice,
+            VoiceEngine::Other => &mut self.other_voice,
+        })
+    }
+
+    /// The speech model for the engine in use, for those with a choice.
+    pub fn speech_model(&mut self) -> Option<&mut String> {
+        Some(match self.voice_engine {
+            VoiceEngine::OpenAi => &mut self.openai_speech_model,
+            VoiceEngine::ElevenLabs => &mut self.elevenlabs_model,
+            VoiceEngine::Other => &mut self.other_speech_model,
+            _ => return None,
+        })
+    }
+
+    /// The model that writes summaries and answers.
+    pub fn brain_model(&mut self) -> &mut String {
+        match self.brain {
+            Brain::OpenAi => &mut self.openai_model,
+            Brain::Cloudflare => &mut self.cloudflare_model,
+            Brain::Other => &mut self.other_model,
+        }
+    }
+
     /// The saved settings, or the defaults and what to tell the user about it.
     pub fn load(folder: &Path) -> (Self, Option<String>) {
         let path = folder.join("settings.json");
@@ -213,14 +289,26 @@ impl Settings {
 /// The secrets Deckhand keeps, by their names in Credential Manager.
 #[derive(Clone, Copy)]
 pub enum Secret {
-    ProviderKey,
+    OpenAiKey,
+    CloudflareToken,
+    OtherKey,
+    GoogleKey,
+    AwsKeyId,
+    AwsSecret,
+    ElevenLabsKey,
     MastodonToken,
 }
 
 impl Secret {
     fn target(self) -> &'static str {
         match self {
-            Secret::ProviderKey => "Galactic Deckhand: OpenAI compatible API key",
+            Secret::OpenAiKey => "Galactic Deckhand: OpenAI API key",
+            Secret::CloudflareToken => "Galactic Deckhand: Cloudflare API token",
+            Secret::OtherKey => "Galactic Deckhand: OpenAI compatible API key",
+            Secret::GoogleKey => "Galactic Deckhand: Google Cloud API key",
+            Secret::AwsKeyId => "Galactic Deckhand: AWS access key ID",
+            Secret::AwsSecret => "Galactic Deckhand: AWS secret access key",
+            Secret::ElevenLabsKey => "Galactic Deckhand: ElevenLabs API key",
             Secret::MastodonToken => "Galactic Deckhand: Mastodon access token",
         }
     }
@@ -297,6 +385,16 @@ mod tests {
         settings.save(&folder).unwrap();
         assert_eq!(Settings::load(&folder), (settings, None));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn settings_from_before_there_were_services_still_load() {
+        let old = r#"{"voice_engine":"Provider","transcriber":"Provider","model":"gpt-4o-mini"}"#;
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings.voice_engine, VoiceEngine::OpenAi);
+        assert_eq!(settings.transcriber, Transcriber::OpenAi);
+        // That model closes in January 2027.
+        assert_eq!(settings.openai_model, Settings::default().openai_model);
     }
 
     #[test]

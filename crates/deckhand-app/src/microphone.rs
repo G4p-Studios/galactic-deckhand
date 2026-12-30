@@ -87,7 +87,7 @@ fn finish(samples: &[f32], channels: usize, rate: u32) -> Heard {
     Heard::Recording { samples: mono, rate }
 }
 
-/// A recording as a WAV file, for the AI provider.
+/// A recording as a WAV file, for OpenAI.
 pub fn to_wav(samples: &[f32], rate: u32) -> Vec<u8> {
     let bytes: Vec<u8> = samples
         .iter()

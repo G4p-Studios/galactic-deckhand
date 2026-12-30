@@ -68,13 +68,15 @@ Rust workspace. Planned crates:
   live tested with a real token.
 - `deckhand-providers`, done. Brain and text to speech provider
   traits, one OpenAI compatible HTTP implementation covering OpenAI,
-  Cloudflare Workers AI and local servers, snark level and standing
+  Cloudflare Workers AI and local servers, LiveChatter's voices, which
+  are OpenAI, Google Cloud, Amazon Polly and ElevenLabs, lists of each
+  service's models and voices to choose from, snark level and standing
   rules injected into every prompt, exact quoting rule in the summary
   prompt, usage tracking wired into the core tracker, and fake
   providers for offline tests and the demo. Keys are supplied by the
-  caller, held in memory only, and redacted in debug output. No real
-  API call has been made yet; request building, response parsing and
-  error handling are tested offline.
+  caller, held in memory only, and redacted in debug output. Tested
+  against pretend services, and every real one has refused a wrong
+  key; none has been used with a right one yet.
 - `deckhand-cli`, done. Console demo proving the whole pipeline
   before the window: YouTube URL in, chat through filters into the
   speech queue, spoken lines printed in words, subtitles overlay URL
@@ -90,16 +92,17 @@ Rust workspace. Planned crates:
   inspired by the LBot layout: Main, Log, Mix, Rules, Devices, Usage.
   Unified cross-source list in the middle, display names not raw
   handles, source labelled on every line. Speaks with a Windows voice,
-  which needs no key, or the AI provider's, on the streamer's playback
+  which needs no key, the streamer's screen reader, or a service's
+  voice, on the streamer's playback
   device and optionally on a second one for OBS. Settings are in
   `%APPDATA%\Galactic Deckhand`, secrets in Credential Manager.
   Talk to Deckhand with Ctrl+T, the dashboard, or a global hotkey,
   Ctrl+Alt+Shift+D to start with: press once to talk and again to
   send. The microphone is only open in between, for a minute at most.
   Whisper turns the recording into words on this PC, free and without
-  sending it anywhere, once its model is downloaded; the AI provider
-  can do it instead, chosen with File, Speech to text. Answering still
-  needs the AI provider. No guest microphone, always-on listening or
+  sending it anywhere, once its model is downloaded; OpenAI can do it
+  instead, chosen with File, Speech to text. Answering still needs a
+  provider, which can be Ollama on the same PC. No guest microphone, always-on listening or
   audio recording yet.
 
 Key ideas:

@@ -21,7 +21,13 @@ Two rules above everything:
   says so in words; it never refuses to start over a settings file.
 - Secrets: Windows Credential Manager, generic credentials, one per
   provider or source, target names prefixed so they are findable:
-  - `Galactic Deckhand: OpenAI compatible API key`
+  - `Galactic Deckhand: OpenAI API key`
+  - `Galactic Deckhand: Cloudflare API token`
+  - `Galactic Deckhand: Google Cloud API key`
+  - `Galactic Deckhand: AWS access key ID`
+  - `Galactic Deckhand: AWS secret access key`
+  - `Galactic Deckhand: ElevenLabs API key`
+  - `Galactic Deckhand: OpenAI compatible API key`, for any other service
   - `Galactic Deckhand: Mastodon access token`
   - `Galactic Deckhand: AudioPub access token` when that source lands
   - `Galactic Deckhand: YouTube OAuth refresh token` if stream
@@ -128,21 +134,26 @@ Read-only honesty, no settings except pricing:
 
 ## Provider settings
 
-One provider each to start, behind traits in `deckhand-providers`:
+LiveChatter's choices, behind traits in `deckhand-providers`. Keys are
+all entered in File, Accounts and keys, and models are chosen from the
+service's own list, in a combo box that can also be typed in.
 
-- Brain provider: OpenAI compatible endpoint. Settings: base URL,
-  model name, pricing. Key in Credential Manager. One endpoint
-  covers OpenAI, Cloudflare Workers AI, and local servers such as
-  Ollama or LM Studio.
-- Speech to text: this PC, with Whisper, or the OpenAI compatible
-  endpoint. Settings: which of the two, which Whisper model, and the
-  endpoint's model name. Whisper's models are only downloaded when the
+- Summaries and answers: OpenAI, Cloudflare Workers AI, or any other
+  OpenAI compatible address, which covers local servers such as Ollama
+  and LM Studio. Settings: which one, each one's model, and pricing.
+- Voice: a Windows voice, the streamer's screen reader, OpenAI, Google
+  Cloud, Amazon Polly, ElevenLabs, or another OpenAI compatible speech
+  endpoint. Settings: which one, and each one's voice and model. Polly's
+  voices are listed once for each engine, as the engines' prices differ.
+  A screen reader doesn't say when it has finished, so its lines are
+  timed by their length.
+- OpenAI's speech endpoint closes on 6 January 2027. Deckhand uses its
+  replacement, a realtime model told to read the line out word for word.
+- Speech to text: this PC, with Whisper, or OpenAI. Settings: which
+  of the two, which Whisper model, and which of OpenAI's. Whisper's models are only downloaded when the
   user agrees, and are kept in
   `%LOCALAPPDATA%\Galactic Deckhand\models`. If Whisper fails, Deckhand
   says so; it never sends a recording online without being set to.
-- Voice provider: OpenAI compatible speech endpoint. Settings:
-  speech model, voice name, audio format. Same key entry as the
-  brain when the endpoint is the same.
 - Summary interval in seconds and message count threshold, either
   can be zero to disable. Proactive summaries speak up on their
   own; check-in works on demand regardless.
