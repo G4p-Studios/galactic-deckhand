@@ -1,0 +1,8 @@
+[package]
+name = "deckhand-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core logic for Galactic Deckhand: unified chat, speech queue, summaries. No UI, no network."
+license = "MIT"
+
+[dependencies]
