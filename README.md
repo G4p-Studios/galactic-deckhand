@@ -61,12 +61,13 @@ Rust workspace. Planned crates:
   summary, verified. A missing file is silence, never a crash, and
   the pack can describe what is missing in words. Playback itself
   belongs to the app crate.
-- `deckhand-mastodon`, done. Polls notifications for mentions and
-  replies with a user access token, display names not handles, HTML
+- `deckhand-mastodon`, done. Signs in through the browser, asking only
+  to read notifications and the account's own details, and polls
+  notifications for mentions and replies, display names not handles, HTML
   stripped to plain text, dedupe, since-id watermark, backoff, and
   a rejected token stops polling with a clear event instead of
   retrying forever. Parser tested offline against fixtures; not yet
-  live tested with a real token.
+  live tested with a real account.
 - `deckhand-audiopub`, done. Follows anyone's live stream on AudioPub,
   by username or link, without signing in, and waits for someone who
   isn't live yet. Asks for the chat every five seconds rather than

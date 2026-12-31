@@ -2,9 +2,9 @@
 //!
 //! Liam's LBot tracks Mastodon replies and mentions in the same list
 //! as YouTube chat; Deckhand does the same. This crate polls the
-//! notifications endpoint of the streamer's own instance with a user
-//! access token, the same kind of token Alex already uses for his
-//! Mastodon CLI, and maps mentions and replies to core messages.
+//! notifications endpoint of the streamer's own instance with a token
+//! from signing in, see [`sign_in`], and maps mentions and replies to core
+//! messages.
 //!
 //! Rules:
 //! - Display names, never raw handles, when the account has one.
@@ -26,6 +26,7 @@
 //! This crate never stores it, logs it or puts it in an error.
 
 pub mod parse;
+pub mod sign_in;
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -65,7 +66,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::BadInstance(m) => write!(f, "Mastodon instance: {m}"),
+            Error::BadInstance(m) => write!(f, "Mastodon: {m}"),
             Error::Parse(m) => write!(f, "Mastodon response: {m}"),
             Error::Http(m) => write!(f, "network: {m}"),
             Error::Auth(m) => write!(f, "Mastodon sign in: {m}"),
@@ -81,7 +82,7 @@ pub fn instance_base_url(input: &str) -> Result<String, Error> {
     let input = input.trim().trim_end_matches('/');
     if input.is_empty() {
         return Err(Error::BadInstance(
-            "empty instance. Enter your Mastodon server, for example vee.seedy.cc.".into(),
+            "enter your server, for example mastodon.social.".into(),
         ));
     }
     // Handle form: @user@host or user@host.
@@ -289,8 +290,7 @@ impl MastodonSource {
                 parse_notifications(&body)
             }
             Err(ureq::Error::StatusCode(401 | 403)) => Err(Error::Auth(
-                "Mastodon rejected the access token. Check the token in settings, \
-                 it may have been revoked."
+                "Your sign-in has run out. Sign in again with File, Mastodon account."
                     .into(),
             )),
             Err(ureq::Error::StatusCode(code)) => {

@@ -493,8 +493,11 @@ version = "0.1.0"
 name = "deckhand-mastodon"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "deckhand-core",
+ "getrandom 0.3.4",
  "serde_json",
+ "sha2",
  "ureq",
 ]
 

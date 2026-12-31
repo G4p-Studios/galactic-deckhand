@@ -35,8 +35,14 @@ impl Asking {
 
     /// Adds Save and Cancel and shows the dialog. Returns whether to save.
     fn run(&self, focus: &impl WxWidget) -> bool {
+        self.run_with(&[("&Save", ID_OK), ("Cancel", ID_CANCEL)], focus) == ID_OK
+    }
+
+    /// Adds buttons, shows the dialog, and returns the one that was pressed.
+    /// `ID_OK` is the default.
+    fn run_with(&self, buttons: &[(&str, Id)], focus: &impl WxWidget) -> Id {
         let row = BoxSizer::builder(Orientation::Horizontal).build();
-        for (label, id) in [("&Save", ID_OK), ("Cancel", ID_CANCEL)] {
+        for &(label, id) in buttons {
             let button = Button::builder(&self.form.panel)
                 .with_label(label)
                 .with_id(id)
@@ -44,6 +50,9 @@ impl Asking {
             if id == ID_OK {
                 button.set_default();
             }
+            // Windows only closes a dialog by itself for the usual two.
+            let dialog = self.dialog;
+            button.on_click(move |_| dialog.end_modal(id));
             row.add(&button, 0, SizerFlag::All, 6);
         }
         self.form.sizer.add_sizer(&row, 0, SizerFlag::AlignRight, 0);
@@ -51,7 +60,7 @@ impl Asking {
         outer.add(&self.form.panel, 1, SizerFlag::Expand, 0);
         self.dialog.set_sizer_and_fit(outer, true);
         focus.set_focus();
-        self.dialog.show_modal() == ID_OK
+        self.dialog.show_modal()
     }
 }
 
@@ -561,35 +570,50 @@ pub fn offer_download(app: &App) {
 }
 
 pub fn mastodon(app: &App) {
-    let server = app.settings.borrow().mastodon_server.clone();
-    let asking = Asking::new(app, "Mastodon account");
+    match app.mastodon_account() {
+        Some(account) => mastodon_signed_in(app, &account),
+        None => mastodon_signed_out(app),
+    }
+}
+
+fn mastodon_signed_out(app: &App) {
+    let asking = Asking::new(app, "Sign in to Mastodon");
     let form = &asking.form;
     form.label(
-        "Deckhand reads your mentions and replies. Make an access token on your server, \
-         under Preferences, Development, with the read:notifications permission.",
+        "Deckhand reads your mentions and replies, and can't post or change anything. \
+         You sign in on your server's own page, in your browser.",
     );
-    let address = form.text(
-        "Server, such as mastodon.social, or blank for no Mastodon",
-        &server,
-        TextCtrlStyle::Default,
-    );
-    let token = asking.secret("Access token", Secret::MastodonToken.read().is_some());
-    if !asking.run(&address) {
+    let server = form.text("Server, such as mastodon.social", "", TextCtrlStyle::Default);
+    if asking.run_with(&[("&Sign in", ID_OK), ("Cancel", ID_CANCEL)], &server) != ID_OK {
         return;
     }
-    let result = store(Secret::MastodonToken, &token);
-    let typed = address.get_value().trim().to_string();
-    if !typed.is_empty()
-        && let Err(error) = deckhand_mastodon::instance_base_url(&typed)
-    {
-        app.problem(&error.to_string());
-        return;
+    let typed = server.get_value().trim().to_string();
+    match deckhand_mastodon::instance_base_url(&typed) {
+        Ok(_) => app.sign_in_to_mastodon(typed),
+        Err(error) => app.problem(&error.to_string()),
     }
-    app.change(|settings| settings.mastodon_server = typed);
-    let what = if app.stream.borrow().is_some() {
-        "Mastodon account, for the next time you start reading chat,"
-    } else {
-        "Mastodon account"
-    };
-    saved(app, result, what);
+}
+
+fn mastodon_signed_in(app: &App, account: &Account) {
+    let asking = Asking::new(app, "Mastodon account");
+    let form = &asking.form;
+    let name = form.text("Signed in as", &account.name, TextCtrlStyle::ReadOnly);
+    let read = form.check(
+        "&Read my mentions and replies along with chat",
+        app.settings.borrow().read_mastodon,
+    );
+    let buttons = [("&Save", ID_OK), ("Sign &out", ID_NO), ("Cancel", ID_CANCEL)];
+    match asking.run_with(&buttons, &name) {
+        ID_OK => {
+            app.change(|settings| settings.read_mastodon = read.get_value());
+            let what = if app.stream.borrow().is_some() {
+                "Mastodon account, for the next time you start reading chat,"
+            } else {
+                "Mastodon account"
+            };
+            saved(app, Ok(()), what);
+        }
+        ID_NO => app.sign_out_of_mastodon(account.clone()),
+        _ => {}
+    }
 }

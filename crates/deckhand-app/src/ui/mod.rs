@@ -17,6 +17,7 @@ use crate::speech;
 use crate::voice::{self, Speech, Voice};
 use crate::whisper::{self, MODELS, Model};
 use deckhand_core::{Message, Persona, Priority, SpokenLine, UsageTracker};
+use deckhand_mastodon::sign_in::{Account, NotSignedIn, SignIn};
 use deckhand_overlay::{Access, DashboardCommand, OverlayServer};
 use deckhand_providers::{
     ApiKey, BrainProvider, Completion, OpenAiCompatible, OpenAiConfig, Pricing, ProviderError,
@@ -90,6 +91,11 @@ enum Event {
     /// How far through the speech model's download is, in percent.
     Downloaded(u32),
     DownloadOver(Result<(), String>),
+    /// The page to sign in to Mastodon on, with the sign-in's number.
+    MastodonPage(u64, String),
+    MastodonSignedIn(u64, Result<Account, NotSignedIn>),
+    /// Whether Mastodon was told about signing out.
+    MastodonSignedOut(bool),
     /// What `App::ask_for` asked for, with its number.
     Offers(u64, Offers),
 }
@@ -140,6 +146,9 @@ pub struct App {
     /// Set to close the microphone; `None` while it isn't open.
     listening: RefCell<Option<Arc<AtomicBool>>>,
     question_number: Cell<u64>,
+    /// Set to call off the Mastodon sign-in the browser is open for.
+    signing_in: RefCell<Option<Arc<AtomicBool>>>,
+    sign_in_number: Cell<u64>,
     /// Whether a speech model is being downloaded.
     downloading: Cell<bool>,
     /// The open dialog's questions to services that aren't answered yet.
@@ -370,12 +379,14 @@ impl App {
             settings.youtube_link = link.clone();
             settings.audiopub = audiopub.clone();
         });
-        let server = self.settings.borrow().mastodon_server.clone();
-        if link.is_empty() && audiopub.is_empty() && server.is_empty() {
+        let account = self
+            .mastodon_account()
+            .filter(|_| self.settings.borrow().read_mastodon);
+        if link.is_empty() && audiopub.is_empty() && account.is_none() {
             self.w.main.link.set_focus();
             return self.problem(
-                "Enter a YouTube live stream link or an AudioPub username, or add your \
-                 Mastodon account from the File menu.",
+                "Enter a YouTube live stream link or an AudioPub username, or sign in to \
+                 Mastodon from the File menu.",
             );
         }
         if !link.is_empty()
@@ -395,18 +406,13 @@ impl App {
                 }
             }
         };
-        let mastodon = if server.is_empty() {
-            None
-        } else {
-            let Some(token) = Secret::MastodonToken.read() else {
-                return self.problem(
-                    "Mastodon has no access token saved. Add one with File, Mastodon account, \
-                     or clear the server there.",
-                );
-            };
-            match deckhand_mastodon::MastodonSource::new(&server, token) {
-                Ok(source) => Some(source),
-                Err(error) => return self.problem(&error.to_string()),
+        let mastodon = match account {
+            None => None,
+            Some(account) => {
+                match deckhand_mastodon::MastodonSource::new(&account.server, account.token) {
+                    Ok(source) => Some(source),
+                    Err(error) => return self.problem(&error.to_string()),
+                }
             }
         };
 
@@ -528,6 +534,77 @@ impl App {
                 }
             }
         }
+    }
+
+    // Mastodon.
+
+    fn mastodon_account(&self) -> Option<Account> {
+        Account::from_secret(&Secret::MastodonAccount.read()?)
+    }
+
+    /// Opens the server's page in the browser, and waits there for an answer.
+    fn sign_in_to_mastodon(&self, server: String) {
+        self.stop_signing_in();
+        let number = self.sign_in_number.get() + 1;
+        self.sign_in_number.set(number);
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.signing_in.borrow_mut() = Some(cancel.clone());
+        self.notify("Contacting your server");
+        let send = self.send.clone();
+        std::thread::spawn(move || {
+            let result = SignIn::start(&server).map_err(NotSignedIn::from).and_then(|sign_in| {
+                let _ = send.send(Event::MastodonPage(number, sign_in.page.clone()));
+                sign_in.finish(&cancel)
+            });
+            let _ = send.send(Event::MastodonSignedIn(number, result));
+        });
+    }
+
+    fn stop_signing_in(&self) {
+        if let Some(cancel) = self.signing_in.borrow_mut().take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn mastodon_page(&self, page: &str) {
+        let how = wxdragon::utils::BrowserLaunchFlags::Default;
+        if wxdragon::utils::launch_default_browser(page, how) {
+            self.notify("Your server is open in your browser. Choose Authorize there.");
+        } else {
+            self.stop_signing_in();
+            self.problem("Couldn't open your browser");
+        }
+    }
+
+    fn mastodon_signed_in(&self, result: Result<Account, NotSignedIn>) {
+        self.signing_in.borrow_mut().take();
+        match result {
+            Ok(account) => match Secret::MastodonAccount.store(&account.to_secret()) {
+                Ok(()) => {
+                    self.change(|settings| settings.read_mastodon = true);
+                    self.notify(&format!("Signed in to Mastodon as {}", account.name));
+                }
+                Err(error) => self.problem(&error),
+            },
+            Err(NotSignedIn::Cancelled) => self.notify("Mastodon sign-in stopped"),
+            Err(NotSignedIn::Refused) => {
+                self.notify("Not signed in, as Deckhand wasn't given access");
+            }
+            Err(NotSignedIn::Failed(why)) => {
+                self.problem(&format!("Couldn't sign in to Mastodon. {why}"));
+            }
+        }
+    }
+
+    fn sign_out_of_mastodon(&self, account: Account) {
+        if let Err(error) = Secret::MastodonAccount.store("") {
+            return self.problem(&error);
+        }
+        self.notify("Signed out of Mastodon");
+        let send = self.send.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(Event::MastodonSignedOut(account.sign_out().is_ok()));
+        });
     }
 
     // Talking.
@@ -1069,6 +1146,24 @@ impl App {
                 Event::TalkKey => self.talk(),
                 Event::Microphone(number, heard) => self.heard(number, heard),
                 Event::Question(words, minutes) => self.question(words, minutes),
+                Event::MastodonPage(number, page) => {
+                    if number == self.sign_in_number.get() {
+                        self.mastodon_page(&page);
+                    }
+                }
+                Event::MastodonSignedIn(number, result) => {
+                    if number == self.sign_in_number.get() {
+                        self.mastodon_signed_in(result);
+                    }
+                }
+                Event::MastodonSignedOut(told) => {
+                    if !told {
+                        self.notify(
+                            "Your Mastodon server couldn't be told you signed out. You can \
+                             remove Deckhand there, under your account's authorized apps.",
+                        );
+                    }
+                }
                 Event::Offers(number, offers) => self.offered(number, offers),
                 Event::Downloaded(percent) => self.downloaded(percent),
                 Event::DownloadOver(result) => {
@@ -1274,6 +1369,8 @@ pub fn build() {
         ]),
         listening: RefCell::new(None),
         question_number: Cell::new(0),
+        signing_in: RefCell::new(None),
+        sign_in_number: Cell::new(0),
         downloading: Cell::new(false),
         asked: RefCell::new(HashMap::new()),
         last_asked: Cell::new(0),
@@ -1302,6 +1399,7 @@ pub fn build() {
                 timer.stop();
             }
             app.close_microphone();
+            app.stop_signing_in();
             hotkey::unregister();
             if app.stream.borrow().is_some() {
                 app.end_stream();

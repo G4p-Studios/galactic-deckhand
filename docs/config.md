@@ -28,7 +28,7 @@ Two rules above everything:
   - `Galactic Deckhand: AWS secret access key`
   - `Galactic Deckhand: ElevenLabs API key`
   - `Galactic Deckhand: OpenAI compatible API key`, for any other service
-  - `Galactic Deckhand: Mastodon access token`
+  - `Galactic Deckhand: Mastodon account`, what signing in gave
   - `Galactic Deckhand: dashboard sign-in`, the code and what signed in
     phones hold
   - `Galactic Deckhand: YouTube OAuth refresh token` if stream
@@ -174,8 +174,11 @@ service's own list, in a combo box that can also be typed in.
 
 - YouTube: stream URL or video id. Reading needs no sign in and no
   API quota. Nothing to store.
-- Mastodon: instance URL in settings, access token in Credential
-  Manager. Mentions and replies only.
+- Mastodon: File, Mastodon account signs in on the server's own page in
+  the browser, which hands the answer straight back to Deckhand. Nothing
+  to copy, and Deckhand never sees the password. What it gets is kept in
+  Credential Manager, and signing out has the server forget it. Mentions
+  and replies only, which can be turned off without signing out.
 - AudioPub: username or stream link. Reading needs no sign in, so
   there is no token.
 - Discord, TeamTalk, Telegram: later, via Galactic API. No settings

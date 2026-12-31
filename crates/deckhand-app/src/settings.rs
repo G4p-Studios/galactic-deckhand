@@ -81,8 +81,8 @@ pub struct Settings {
     pub youtube_link: String,
     /// An AudioPub username, or a link to a stream there.
     pub audiopub: String,
-    /// Empty when Mastodon isn't used.
-    pub mastodon_server: String,
+    /// Whether mentions and replies are read, when signed in to Mastodon.
+    pub read_mastodon: bool,
     pub reading_mode: ReadingMode,
     /// What the streamer calls the bot.
     pub name: String,
@@ -160,7 +160,7 @@ impl Default for Settings {
         Self {
             youtube_link: String::new(),
             audiopub: String::new(),
-            mastodon_server: String::new(),
+            read_mastodon: true,
             reading_mode: ReadingMode::default(),
             name: Persona::DEFAULT_NAME.into(),
             snark: Snark::default(),
@@ -313,7 +313,7 @@ pub enum Secret {
     AwsKeyId,
     AwsSecret,
     ElevenLabsKey,
-    MastodonToken,
+    MastodonAccount,
     /// The dashboard's sign-in code, and what signed in phones hold.
     DashboardAccess,
 }
@@ -328,7 +328,7 @@ impl Secret {
             Secret::AwsKeyId => "Galactic Deckhand: AWS access key ID",
             Secret::AwsSecret => "Galactic Deckhand: AWS secret access key",
             Secret::ElevenLabsKey => "Galactic Deckhand: ElevenLabs API key",
-            Secret::MastodonToken => "Galactic Deckhand: Mastodon access token",
+            Secret::MastodonAccount => "Galactic Deckhand: Mastodon account",
             Secret::DashboardAccess => "Galactic Deckhand: dashboard sign-in",
         }
     }
