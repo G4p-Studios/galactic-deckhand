@@ -13,16 +13,21 @@ viewers mourned the jerk era; Deckhand has a snark level setting,
 default Full, and other streamers can turn it down if they want, or
 give the bot a name of their own.
 
+## Getting it
+
+Download `deckhand_setup.exe` from the
+[latest release](https://github.com/G4p-Studios/galactic-deckhand/releases/latest)
+and run it. You need 64-bit Windows 10 or 11. Paste a YouTube link, press
+Ctrl+E, and chat is read to you; nothing else has to be set up.
+
 ## Status
 
-Core, YouTube source, subtitles overlay with phone dashboard, sound
-pack wiring, Mastodon source, provider traits with an OpenAI
-compatible implementation, and a console demo built and tested,
-30 December 2026. The YouTube source was tested against a real live
-stream. The app window is done, with real playback, and Alex checked
-it, and voice input, in NVDA on 30 December 2026. That order is deliberate: the speech queue discipline
-is the heart of the thing, and it was proven before any window
-existed. Configuration design is in `docs/config.md`.
+Version 1.0. It was built from the inside out: the speech queue
+discipline is the heart of the thing, and it was proven before any
+window existed. Alex checked the window and voice input in NVDA on
+30 December 2026, and ran the first stream with it on New Year's Eve.
+What's in each release is in `docs/releases`, and how it's configured is
+in `docs/config.md`.
 
 ## Design
 
@@ -160,8 +165,7 @@ before classification, words rather than symbols, nothing said twice.
    Provider traits, OpenAI compatible implementation and console
    demo done, and real playback. Voice input done, tested by
    Alex.
-7. Installer and release, same pattern as Pubseed. Installer and
-   updates built, nothing released yet.
+7. Installer and release, same pattern as Pubseed. Done with 1.0.
 8. Stream control module, and Discord, TeamTalk, Telegram via
    Galactic API, only after the above is stable.
 
@@ -265,7 +269,8 @@ that installed copies will accept.
 
 5. Publish a full release on GitHub, not a pre-release, tagged with the
    version, such as `v1.0.0`, with `deckhand_setup.exe` and
-   `deckhand_setup.exe.minisig`. Its notes are what people are shown.
+   `deckhand_setup.exe.minisig`. Its notes, kept in `docs/releases`, are
+   what people are shown.
 
 This isn't Windows code signing, so SmartScreen may still warn about the
 setup program.

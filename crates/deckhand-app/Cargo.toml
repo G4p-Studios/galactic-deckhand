@@ -1,6 +1,6 @@
 [package]
 name = "deckhand-app"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Galactic Deckhand's window: chat, log, mix, rules, devices and usage in tabs, spoken aloud and subtitled."
 license = "MIT"
