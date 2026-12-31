@@ -169,6 +169,11 @@ service's own list, in a combo box that can also be typed in.
 - Summary interval in seconds and message count threshold, either
   can be zero to disable. Proactive summaries speak up on their
   own; check-in works on demand regardless.
+- What the bot is told is in `crates/deckhand-providers/src/prompts.rs`.
+  The job comes before the personality, summaries are at most three
+  sentences, and snark is one remark at the end. Three or fewer missed
+  messages are read out word for word instead, with no AI. A model needs
+  to be big enough to follow it: `gemma3:1b` isn't, `gemma4:e2b` is.
 - Speech queue maximum length, default 20. Catch-up age in seconds
   for skipping stale chat, with the skipped count announced.
 

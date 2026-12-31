@@ -822,6 +822,7 @@ impl App {
             api_key,
             base_url,
             model,
+            steady: settings.brain == Brain::Other,
             pricing: Pricing {
                 input_cents_per_million: settings.input_cents_per_million,
                 output_cents_per_million: settings.output_cents_per_million,
@@ -1205,6 +1206,11 @@ impl App {
                 self.notify("Nothing missed. Chat behaved itself.");
             }
             return;
+        }
+        let few = self.session.borrow_mut().read_out_few(now_secs());
+        if let Some(text) = few {
+            self.sound(SoundEvent::Summary);
+            return self.say(text, Priority::High);
         }
         let Some(config) = self.provider_config() else {
             if asked {

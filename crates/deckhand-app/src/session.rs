@@ -10,6 +10,8 @@ use std::collections::HashMap;
 
 /// Messages kept as context for a question.
 const RECENT: usize = 50;
+/// This many missed messages are quicker read out than summarised.
+const FEW: usize = 3;
 /// Rows kept in the chat list.
 const CHAT_ROWS: usize = 1000;
 
@@ -142,6 +144,22 @@ impl Session {
         cleared
     }
 
+    /// If only a few messages were missed, takes them and gives them word for
+    /// word, which is better than a summary and needs no AI.
+    pub fn read_out_few(&mut self, now: u64) -> Option<String> {
+        if !(1..=FEW).contains(&self.missed.pending_len()) {
+            return None;
+        }
+        let missed = self.missed.take_batch(now);
+        let lines: Vec<String> =
+            missed.iter().map(|message| message.line(self.name_sources)).collect();
+        let count = match lines.len() {
+            1 => "one message".to_string(),
+            count => format!("{count} messages"),
+        };
+        Some(format!("You missed {count}. {}", lines.join(". ")))
+    }
+
     /// Whether to summarise without being asked.
     pub fn summary_due(&self, now: u64) -> bool {
         self.reading != ReadingMode::EveryMessage && self.missed.due(now)
@@ -234,6 +252,21 @@ mod tests {
             "Skipped 1 message to catch up to live."
         );
         assert_eq!(session.missed.pending_len(), 1);
+    }
+
+    #[test]
+    fn a_few_missed_messages_are_read_out_and_more_are_not() {
+        let mut session = session(|settings| settings.reading_mode = ReadingMode::SummariesOnly);
+        assert_eq!(session.read_out_few(1000), None);
+        session.ingest(chat("1", "pew pew", 1000), 1000);
+        let said = session.read_out_few(1000);
+        assert_eq!(said.as_deref(), Some("You missed one message. Viewer: pew pew"));
+        assert_eq!(session.missed.pending_len(), 0);
+        for id in ["2", "3", "4", "5"] {
+            session.ingest(chat(id, id, 1000), 1000);
+        }
+        assert_eq!(session.read_out_few(1000), None);
+        assert_eq!(session.missed.pending_len(), 4, "they're left for the summary");
     }
 
     #[test]

@@ -31,6 +31,7 @@
 //! [`record_completion`] and [`record_tts`] wire results straight into
 //! the core [`UsageTracker`] behind the Usage tab.
 
+pub mod prompts;
 pub mod services;
 
 use std::fmt;
@@ -178,6 +179,9 @@ pub trait TranscribeProvider: Send {
     fn transcribe(&mut self, wav: &[u8]) -> Result<String, ProviderError>;
 }
 
+pub use prompts::{speakable, system_prompt};
+use prompts::{Turn, answer_turns, summary_turns};
+
 /// Wire a brain completion into the Usage tab numbers.
 pub fn record_completion(usage: &mut UsageTracker, purpose: Purpose, completion: &Completion) {
     usage.record_ai_call(
@@ -191,80 +195,6 @@ pub fn record_completion(usage: &mut UsageTracker, purpose: Purpose, completion:
 /// Wire a TTS result into the Usage tab numbers.
 pub fn record_tts(usage: &mut UsageTracker, audio: &SpeechAudio) {
     usage.record_tts(audio.characters);
-}
-
-/// The system prompt every brain call carries: who the bot is, the
-/// snark level, the streamer's standing rules, and the quoting rule.
-///
-/// Kept as a pure function so tests can prove the personality and the
-/// rules actually reach the provider, not just the settings screen.
-pub fn system_prompt(purpose: Purpose, persona: &Persona, rules: &StandingRules) -> String {
-    let name = &persona.name;
-    let job = match purpose {
-        Purpose::Summary => {
-            "Summarise the chat messages the streamer missed, \
-             grouped by topic, naming who said what. Keep it short enough \
-             to speak aloud. Quote people exactly or not at all: never put \
-             words in anyone's mouth, and never merge two people into one \
-             quote. If nothing much happened, say so in one line."
-        }
-        Purpose::Answer => {
-            "Answer the streamer's question directly and briefly, \
-             in words that work spoken aloud. Use the recent chat for \
-             context when it helps, and quote people exactly or not at all."
-        }
-    };
-    let mut prompt = format!(
-        "You are {name}, the broadcast assistant for a live streamer. When anyone \
-         says {name}, they mean you. {job}\n\nPersonality: {}",
-        persona.snark.prompt_instruction()
-    );
-    let rules_block = rules.prompt_block();
-    if !rules_block.is_empty() {
-        prompt.push_str("\n\n");
-        prompt.push_str(&rules_block);
-        prompt.push_str("\nStanding rules override your personality when they conflict.");
-    }
-    prompt
-}
-
-/// The user prompt for a summary: one line per message, source
-/// labelled, display name first. Content before classification.
-pub fn summary_prompt(messages: &[Message]) -> String {
-    if messages.is_empty() {
-        return "No new messages.".to_string();
-    }
-    let mut prompt = format!(
-        "{} missed messages, oldest first:\n",
-        messages.len()
-    );
-    for message in messages {
-        prompt.push_str(&format!(
-            "- {} on {}: {}\n",
-            message.author,
-            message.source.label(),
-            message.text
-        ));
-    }
-    prompt.trim_end().to_string()
-}
-
-/// The user prompt for an answer, with recent chat as context.
-pub fn answer_prompt(question: &str, recent: &[Message]) -> String {
-    if recent.is_empty() {
-        return question.to_string();
-    }
-    let mut prompt = String::from("Recent chat, oldest first:\n");
-    for message in recent {
-        prompt.push_str(&format!(
-            "- {} on {}: {}\n",
-            message.author,
-            message.source.label(),
-            message.text
-        ));
-    }
-    prompt.push_str(&format!("\nThe streamer asks: {question}"));
-    prompt
 }
 
 /// Prices for cost tracking, in US cents per million tokens.
@@ -303,6 +233,9 @@ pub struct OpenAiConfig {
     pub tts_format: String,
     /// Speech to text model.
     pub transcription_model: String,
+    /// Asks for steady answers with no long thinking first, which suits a
+    /// model on the streamer's own PC. Not every service allows it.
+    pub steady: bool,
     pub pricing: Pricing,
     pub timeout: Duration,
 }
@@ -317,6 +250,7 @@ impl Default for OpenAiConfig {
             tts_voice: "alloy".to_string(),
             tts_format: "mp3".to_string(),
             transcription_model: "gpt-transcribe".to_string(),
+            steady: false,
             pricing: Pricing::default(),
             timeout: Duration::from_secs(60),
         }
@@ -334,6 +268,7 @@ impl fmt::Debug for OpenAiConfig {
             .field("tts_voice", &self.tts_voice)
             .field("tts_format", &self.tts_format)
             .field("transcription_model", &self.transcription_model)
+            .field("steady", &self.steady)
             .field("pricing", &self.pricing)
             .field("timeout", &self.timeout)
             .finish()
@@ -368,26 +303,37 @@ impl OpenAiCompatible {
         }
     }
 
+    fn send_chat(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<ureq::http::Response<ureq::Body>, ProviderError> {
+        self.agent
+            .post(&self.endpoint("chat/completions"))
+            .header("Authorization", &format!("Bearer {}", self.config.api_key.expose()))
+            .header("Content-Type", "application/json")
+            .send_json(request)
+            .map_err(http_error)
+    }
+
     fn chat(
         &self,
         purpose: Purpose,
-        user_prompt: &str,
+        turns: &[Turn],
         persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
         self.require_key()?;
-        let request = build_chat_request(
-            &self.config.model,
-            &system_prompt(purpose, persona, rules),
-            user_prompt,
-        );
-        let response = self
-            .agent
-            .post(&self.endpoint("chat/completions"))
-            .header("Authorization", &format!("Bearer {}", self.config.api_key.expose()))
-            .header("Content-Type", "application/json")
-            .send_json(&request)
-            .map_err(http_error)?;
+        let system = system_prompt(purpose, persona, rules);
+        let mut request = build_chat_request(&self.config.model, &system, turns);
+        let plain = request.clone();
+        if self.config.steady {
+            request["temperature"] = 0.3.into();
+            request["reasoning_effort"] = "none".into();
+        }
+        let mut response = self.send_chat(&request)?;
+        if self.config.steady && response.status() == 400 {
+            response = self.send_chat(&plain)?;
+        }
         let value: serde_json::Value = serde_json::from_slice(&body(response)?)
             .map_err(|e| ProviderError::Malformed(format!("not JSON: {e}")))?;
         parse_chat_response(&value, self.config.pricing)
@@ -401,7 +347,7 @@ impl BrainProvider for OpenAiCompatible {
         persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
-        self.chat(Purpose::Summary, &summary_prompt(messages), persona, rules)
+        self.chat(Purpose::Summary, &summary_turns(messages, persona), persona, rules)
     }
 
     fn answer(
@@ -411,7 +357,7 @@ impl BrainProvider for OpenAiCompatible {
         persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
-        self.chat(Purpose::Answer, &answer_prompt(question, recent), persona, rules)
+        self.chat(Purpose::Answer, &answer_turns(question, recent), persona, rules)
     }
 
     fn name(&self) -> &str {
@@ -488,14 +434,14 @@ pub fn parse_transcription_response(body: &str) -> Result<String, ProviderError>
 
 /// Build the chat completions request body. Pure, so tests can check
 /// exactly what would be sent without touching the network.
-pub fn build_chat_request(model: &str, system: &str, user: &str) -> serde_json::Value {
-    serde_json::json!({
-        "model": model,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user },
-        ],
-    })
+pub fn build_chat_request(model: &str, system: &str, turns: &[Turn]) -> serde_json::Value {
+    let mut messages = vec![serde_json::json!({ "role": "system", "content": system })];
+    messages.extend(
+        turns
+            .iter()
+            .map(|(role, content)| serde_json::json!({ "role": role, "content": content })),
+    );
+    serde_json::json!({ "model": model, "messages": messages })
 }
 
 /// Build the speech request body. Pure, like [`build_chat_request`].
@@ -527,9 +473,8 @@ pub fn parse_chat_response(
         .and_then(|c| c.as_str())
         .ok_or_else(|| {
             ProviderError::Malformed("no choices[0].message.content in response".to_string())
-        })?
-        .trim()
-        .to_string();
+        })?;
+    let text = speakable(text);
     if text.is_empty() {
         return Err(ProviderError::Malformed(
             "provider returned an empty completion".to_string(),
@@ -630,7 +575,7 @@ impl BrainProvider for FakeBrain {
     ) -> Result<Completion, ProviderError> {
         self.summary_calls += 1;
         self.last_system_prompt = system_prompt(Purpose::Summary, persona, rules);
-        self.last_user_prompt = summary_prompt(messages);
+        self.last_user_prompt = summary_turns(messages, persona).pop().unwrap_or_default().1;
         let text = if messages.is_empty() {
             "Nothing missed. Chat behaved itself, suspiciously.".to_string()
         } else {
@@ -658,7 +603,7 @@ impl BrainProvider for FakeBrain {
     ) -> Result<Completion, ProviderError> {
         self.answer_calls += 1;
         self.last_system_prompt = system_prompt(Purpose::Answer, persona, rules);
-        self.last_user_prompt = answer_prompt(question, recent);
+        self.last_user_prompt = answer_turns(question, recent).pop().unwrap_or_default().1;
         Ok(Completion {
             text: format!("Fake answer to: {question}"),
             input_tokens: 50,
@@ -720,51 +665,8 @@ mod tests {
     }
 
     #[test]
-    fn system_prompt_carries_name_snark_rules_and_quoting_rule() {
-        let mut rules = StandingRules::new();
-        rules.add("No spoilers");
-        let prompt = system_prompt(Purpose::Summary, &persona("Sample", SnarkLevel::Full), &rules);
-        assert!(prompt.starts_with("You are Sample, "), "{prompt}");
-        assert!(!prompt.contains("Deckhand"), "{prompt}");
-        assert!(prompt.contains("snarky"), "snark instruction missing: {prompt}");
-        assert!(prompt.contains("- No spoilers"), "rule missing: {prompt}");
-        assert!(prompt.contains("Quote people exactly or not at all"));
-        assert!(prompt.contains("Standing rules override"));
-
-        let quiet = system_prompt(
-            Purpose::Answer,
-            &persona("Sample", SnarkLevel::Off),
-            &StandingRules::new(),
-        );
-        assert!(quiet.contains("No jokes"));
-        assert!(!quiet.contains("Standing rules from the streamer"));
-    }
-
-    #[test]
-    fn summary_prompt_labels_source_and_author() {
-        let messages = vec![
-            msg("1", "George Wu", "hello"),
-            Message::new("2", Source::Mastodon, "Chloe", "hi all", MessageKind::Mention, 0),
-        ];
-        let prompt = summary_prompt(&messages);
-        assert!(prompt.contains("2 missed messages"));
-        assert!(prompt.contains("- George Wu on YouTube: hello"));
-        assert!(prompt.contains("- Chloe on Mastodon: hi all"));
-        assert_eq!(summary_prompt(&[]), "No new messages.");
-    }
-
-    #[test]
-    fn answer_prompt_includes_recent_context() {
-        let recent = vec![msg("1", "George Wu", "what game is this")];
-        let prompt = answer_prompt("what did George ask", &recent);
-        assert!(prompt.contains("Recent chat"));
-        assert!(prompt.contains("The streamer asks: what did George ask"));
-        assert_eq!(answer_prompt("just this", &[]), "just this");
-    }
-
-    #[test]
     fn chat_request_shape() {
-        let body = build_chat_request("some-model", "system words", "user words");
+        let body = build_chat_request("some-model", "system words", &[("user", "user words".into())]);
         assert_eq!(body["model"], "some-model");
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][0]["content"], "system words");
@@ -867,7 +769,7 @@ mod tests {
         assert!(completion.text.contains("2 messages"));
         assert!(brain.last_system_prompt.contains("snarky"));
         assert!(brain.last_system_prompt.contains("Be nice to first time chatters"));
-        assert!(brain.last_user_prompt.contains("George Wu on YouTube: hello"));
+        assert!(brain.last_user_prompt.contains("George Wu: hello"));
 
         let mut usage = UsageTracker::new();
         record_completion(&mut usage, Purpose::Summary, &completion);
@@ -934,6 +836,37 @@ mod tests {
         for part in ["name=\"model\"", "gpt-transcribe", "question.wav", "RIFF sound"] {
             assert!(request.contains(part), "{part} missing from {request}");
         }
+    }
+
+    /// Prints what a real model makes of a chat, one "name: message" on each
+    /// line of the file. Set DECKHAND_TEST_CHAT and DECKHAND_TEST_MODEL.
+    #[test]
+    #[ignore = "needs Ollama, a model and a chat"]
+    fn a_local_model_summarises_and_answers() {
+        let chat = std::env::var("DECKHAND_TEST_CHAT").expect("a file of chat");
+        let messages: Vec<Message> = std::fs::read_to_string(chat)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.split_once(": "))
+            .enumerate()
+            .map(|(id, (author, text))| msg(&id.to_string(), author, text))
+            .collect();
+        let mut brain = OpenAiCompatible::new(OpenAiConfig {
+            base_url: "http://localhost:11434/v1".into(),
+            api_key: ApiKey::new("none"),
+            model: std::env::var("DECKHAND_TEST_MODEL").expect("a model"),
+            steady: true,
+            ..OpenAiConfig::default()
+        });
+        let rules = StandingRules::new();
+        for snark in [SnarkLevel::Off, SnarkLevel::Full] {
+            let start = std::time::Instant::now();
+            let said = brain.summarise(&messages, &persona("Sample", snark), &rules).unwrap();
+            println!("{} ({:.1?}): {}", snark.label(), start.elapsed(), said.text);
+        }
+        let question = std::env::var("DECKHAND_TEST_QUESTION").unwrap_or("Who is here?".into());
+        let said = brain.answer(&question, &messages, &persona("Sample", SnarkLevel::Full), &rules);
+        println!("{question} -> {}", said.unwrap().text);
     }
 
     #[test]
