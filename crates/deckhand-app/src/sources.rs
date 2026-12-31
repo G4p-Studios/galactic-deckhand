@@ -16,11 +16,38 @@ pub enum SourceName {
 }
 
 impl SourceName {
+    pub const ALL: [Self; 3] = [Self::YouTube, Self::AudioPub, Self::Mastodon];
+
     pub fn label(self) -> &'static str {
         match self {
             SourceName::YouTube => "YouTube",
             SourceName::AudioPub => "AudioPub",
             SourceName::Mastodon => "Mastodon",
+        }
+    }
+}
+
+/// A source that's ready to start.
+pub enum Source {
+    YouTube(String),
+    AudioPub(Target),
+    Mastodon(MastodonSource),
+}
+
+impl Source {
+    pub fn name(&self) -> SourceName {
+        match self {
+            Source::YouTube(_) => SourceName::YouTube,
+            Source::AudioPub(_) => SourceName::AudioPub,
+            Source::Mastodon(_) => SourceName::Mastodon,
+        }
+    }
+
+    pub fn start(self, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent) + Send + 'static) {
+        match self {
+            Source::YouTube(link) => youtube(link, stop, send),
+            Source::AudioPub(target) => audiopub(target, stop, send),
+            Source::Mastodon(source) => mastodon(source, stop, send),
         }
     }
 }
@@ -47,7 +74,7 @@ fn wait(mut time: Duration, stop: &AtomicBool) {
     }
 }
 
-pub fn youtube(link: String, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent) + Send + 'static) {
+fn youtube(link: String, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent) + Send + 'static) {
     std::thread::spawn(move || {
         let mut chat = match YouTubeChat::connect(&link, ConnectOptions::default()) {
             Ok((chat, _)) => chat,
@@ -79,7 +106,7 @@ pub fn youtube(link: String, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent) +
     });
 }
 
-pub fn audiopub(target: Target, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent) + Send + 'static) {
+fn audiopub(target: Target, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent) + Send + 'static) {
     std::thread::spawn(move || {
         let mut source = AudioPubSource::new(target);
         // Whether it's following a stream, rather than waiting for one.
@@ -108,7 +135,7 @@ pub fn audiopub(target: Target, stop: Arc<AtomicBool>, send: impl Fn(SourceEvent
     });
 }
 
-pub fn mastodon(
+fn mastodon(
     mut source: MastodonSource,
     stop: Arc<AtomicBool>,
     send: impl Fn(SourceEvent) + Send + 'static,

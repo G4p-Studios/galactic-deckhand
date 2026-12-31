@@ -605,13 +605,11 @@ fn mastodon_signed_in(app: &App, account: &Account) {
     let buttons = [("&Save", ID_OK), ("Sign &out", ID_NO), ("Cancel", ID_CANCEL)];
     match asking.run_with(&buttons, &name) {
         ID_OK => {
-            app.change(|settings| settings.read_mastodon = read.get_value());
-            let what = if app.stream.borrow().is_some() {
-                "Mastodon account, for the next time you start reading chat,"
+            if read.get_value() == app.settings.borrow().read_mastodon {
+                saved(app, Ok(()), "Mastodon account");
             } else {
-                "Mastodon account"
-            };
-            saved(app, Ok(()), what);
+                app.turn_source(SourceName::Mastodon, read.get_value());
+            }
         }
         ID_NO => app.sign_out_of_mastodon(account.clone()),
         _ => {}

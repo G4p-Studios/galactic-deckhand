@@ -25,16 +25,29 @@ pub fn main(form: &Form, settings: &Settings) -> MainTab {
         &settings.youtube_link,
         TextCtrlStyle::ProcessEnter,
     );
+    // What the Sources list says depends on whether there is one.
+    link.on_text_changed(|_| with_app(App::show_sources));
     link.on_text_enter(|_| with_app(App::start_or_end));
     let audiopub = form.text(
         "AudioPub username or live stream link",
         &settings.audiopub,
         TextCtrlStyle::ProcessEnter,
     );
+    audiopub.on_text_changed(|_| with_app(App::show_sources));
     audiopub.on_text_enter(|_| with_app(App::start_or_end));
     let [start] = form.buttons([START]);
     start.on_click(|_| with_app(App::start_or_end));
-    let sources = form.list("Sources", 0);
+    let sources: QuietList<&'static str> = form.list("Sources, Space turns one on or off", 0);
+    sources.on_space(|| with_app(App::switch_selected_source));
+    sources.on_activate(|| with_app(App::switch_selected_source));
+    sources.on_key_down(|event| {
+        let enter = matches!(event, WindowEventData::Keyboard(key)
+            if matches!(key.get_key_code(), Some(WXK_RETURN | WXK_NUMPAD_ENTER)));
+        if enter {
+            with_app(App::switch_selected_source);
+        }
+        enter
+    });
     let chat = form.list("Chat", 1);
     chat.set_start_at_end(true);
 

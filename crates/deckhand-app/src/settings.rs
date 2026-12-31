@@ -81,7 +81,9 @@ pub struct Settings {
     pub youtube_link: String,
     /// An AudioPub username, or a link to a stream there.
     pub audiopub: String,
-    /// Whether mentions and replies are read, when signed in to Mastodon.
+    /// Which sources are read, of those that are set up.
+    pub read_youtube: bool,
+    pub read_audiopub: bool,
     pub read_mastodon: bool,
     pub reading_mode: ReadingMode,
     /// What the streamer calls the bot.
@@ -160,6 +162,8 @@ impl Default for Settings {
         Self {
             youtube_link: String::new(),
             audiopub: String::new(),
+            read_youtube: true,
+            read_audiopub: true,
             read_mastodon: true,
             reading_mode: ReadingMode::default(),
             name: Persona::DEFAULT_NAME.into(),

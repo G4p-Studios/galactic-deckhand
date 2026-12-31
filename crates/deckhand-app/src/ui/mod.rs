@@ -12,7 +12,7 @@ use crate::clock::{file_stamp, now_secs};
 use crate::microphone::{self, Heard};
 use crate::session::Session;
 use crate::settings::{self, Brain, ReadingMode, Secret, Settings, Transcriber, VoiceEngine};
-use crate::sources::{self, SourceEvent, SourceName};
+use crate::sources::{Source, SourceEvent, SourceName};
 use crate::speech;
 use crate::voice::{self, Speech, Voice};
 use crate::whisper::{self, MODELS, Model};
@@ -75,7 +75,7 @@ type OffersTaker = Box<dyn FnOnce(&App, Offers)>;
 
 /// What the worker threads send.
 enum Event {
-    /// From one of a stream's sources, with the stream's number.
+    /// From a source, with the number it was started with.
     Source(u64, SourceName, SourceEvent),
     /// A line's sound, with the line's number.
     Voice(u64, Result<Speech, String>),
@@ -112,6 +112,14 @@ enum Talking {
     Shown(Instant),
 }
 
+/// A source that's being read.
+struct Reading {
+    name: SourceName,
+    /// So that nothing late from an earlier start is taken for this one's.
+    number: u64,
+    stop: Arc<AtomicBool>,
+}
+
 struct Widgets {
     frame: Frame,
     notebook: Notebook,
@@ -138,11 +146,13 @@ pub struct App {
     voice: Sender<voice::Request>,
     talking: RefCell<Talking>,
     line_number: Cell<u64>,
-    /// Set to stop the running stream's sources; `None` between streams.
-    stream: RefCell<Option<Arc<AtomicBool>>>,
+    /// The sources being read; `None` when chat isn't.
+    stream: RefCell<Option<Vec<Reading>>>,
+    last_reading: Cell<u64>,
     stream_number: Cell<u64>,
     /// What each source is doing, in words.
-    source_states: RefCell<[(SourceName, String); 3]>,
+    /// `None` for one that isn't doing anything.
+    source_states: RefCell<[(SourceName, Option<&'static str>); 3]>,
     /// Set to close the microphone; `None` while it isn't open.
     listening: RefCell<Option<Arc<AtomicBool>>>,
     question_number: Cell<u64>,
@@ -308,13 +318,30 @@ impl App {
     }
 
     fn show_sources(&self) {
-        let rows = self
-            .source_states
-            .borrow()
-            .iter()
-            .map(|(name, state)| (name.label(), format!("{}: {state}", name.label())))
+        let states = *self.source_states.borrow();
+        let rows = states
+            .into_iter()
+            .map(|(name, state)| {
+                let state = state.unwrap_or_else(|| self.idle_state(name));
+                (name.label(), format!("{}: {state}", name.label()))
+            })
             .collect();
         self.w.main.sources.update_labelled(rows, Select::Keep);
+    }
+
+    /// What a source that isn't doing anything is waiting for.
+    fn idle_state(&self, name: SourceName) -> &'static str {
+        if !self.is_set_up(name) {
+            match name {
+                SourceName::YouTube => "no link entered",
+                SourceName::AudioPub => "no username entered",
+                SourceName::Mastodon => "not signed in",
+            }
+        } else if self.stream.borrow().is_some() || !self.is_on(name) {
+            "off"
+        } else {
+            "ready"
+        }
     }
 
     /// Makes and saves a new sign-in code, which signs every phone out.
@@ -346,20 +373,158 @@ impl App {
     }
 
     /// Notes what a source is doing. Returns whether that's news.
-    fn set_source(&self, name: SourceName, state: &str) -> bool {
-        let changed = {
+    fn set_source(&self, name: SourceName, state: Option<&'static str>) -> bool {
+        let old = {
             let mut states = self.source_states.borrow_mut();
             let slot = states.iter_mut().find(|(source, _)| *source == name);
-            slot.is_some_and(|(_, old)| {
-                let changed = old != state;
-                *old = state.to_string();
-                changed
-            })
+            slot.map(|(_, old)| std::mem::replace(old, state))
         };
-        if changed {
-            self.show_sources();
+        self.show_sources();
+        old != Some(state)
+    }
+
+    // Sources.
+
+    fn is_on(&self, name: SourceName) -> bool {
+        let settings = self.settings.borrow();
+        match name {
+            SourceName::YouTube => settings.read_youtube,
+            SourceName::AudioPub => settings.read_audiopub,
+            SourceName::Mastodon => settings.read_mastodon,
         }
-        changed
+    }
+
+    /// Whether there's a stream or an account to read.
+    fn is_set_up(&self, name: SourceName) -> bool {
+        match name {
+            SourceName::YouTube => !self.w.main.link.get_value().trim().is_empty(),
+            SourceName::AudioPub => !self.w.main.audiopub.get_value().trim().is_empty(),
+            SourceName::Mastodon => self.mastodon_account().is_some(),
+        }
+    }
+
+    fn is_reading(&self, name: SourceName) -> bool {
+        let stream = self.stream.borrow();
+        stream.iter().flatten().any(|reading| reading.name == name)
+    }
+
+    /// Gets a source that's set up ready to start.
+    fn source(&self, name: SourceName) -> Result<Source, String> {
+        match name {
+            SourceName::YouTube => {
+                let link = self.w.main.link.get_value().trim().to_string();
+                self.change(|settings| settings.youtube_link = link.clone());
+                deckhand_youtube::video_id_from(&link)
+                    .map(|_| Source::YouTube(link))
+                    .map_err(|e| e.to_string())
+            }
+            SourceName::AudioPub => {
+                let typed = self.w.main.audiopub.get_value().trim().to_string();
+                self.change(|settings| settings.audiopub = typed.clone());
+                deckhand_audiopub::target_from(&typed)
+                    .map(Source::AudioPub)
+                    .map_err(|e| e.to_string())
+            }
+            SourceName::Mastodon => {
+                let account = self.mastodon_account().ok_or("You're not signed in to Mastodon.")?;
+                deckhand_mastodon::MastodonSource::new(&account.server, account.token)
+                    .map(Source::Mastodon)
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    /// Starts a source, while chat is being read.
+    fn start_source(&self, source: Source) {
+        let name = source.name();
+        self.stop_source(name);
+        let number = self.last_reading.get() + 1;
+        self.last_reading.set(number);
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(stream) = self.stream.borrow_mut().as_mut() {
+            stream.push(Reading { name, number, stop: stop.clone() });
+        }
+        self.set_source(name, Some("connecting"));
+        self.name_sources();
+        let send = self.send.clone();
+        source.start(stop, move |event| {
+            let _ = send.send(Event::Source(number, name, event));
+        });
+    }
+
+    /// Stops a source, leaving any others. Its state is left as it was if it
+    /// had already stopped.
+    fn stop_source(&self, name: SourceName) {
+        if !self.is_reading(name) {
+            return;
+        }
+        if let Some(stream) = self.stream.borrow_mut().as_mut() {
+            stream.retain(|reading| {
+                if reading.name == name {
+                    reading.stop.store(true, Ordering::Relaxed);
+                }
+                reading.name != name
+            });
+        }
+        self.name_sources();
+        self.set_source(name, None);
+    }
+
+    /// Messages only say where they're from when there are several places.
+    fn name_sources(&self) {
+        let several = self.stream.borrow().as_ref().is_some_and(|stream| stream.len() > 1);
+        self.session.borrow_mut().name_sources = several;
+    }
+
+    fn switch_selected_source(&self) {
+        let selected = self.w.main.sources.selected();
+        let Some(name) = SourceName::ALL.into_iter().find(|n| Some(n.label()) == selected) else {
+            return;
+        };
+        if !self.is_set_up(name) {
+            return self.notify(match name {
+                SourceName::YouTube => "Enter a YouTube live stream link first",
+                SourceName::AudioPub => "Enter an AudioPub username or stream link first",
+                SourceName::Mastodon => "Sign in first, with File, Mastodon account",
+            });
+        }
+        // While chat is being read, one that ended or failed can be tried
+        // again, so it's whether it's being read that counts.
+        let on = if self.stream.borrow().is_some() {
+            self.is_reading(name)
+        } else {
+            self.is_on(name)
+        };
+        self.turn_source(name, !on);
+    }
+
+    /// Turns a source on or off, straight away if chat is being read.
+    fn turn_source(&self, name: SourceName, on: bool) {
+        self.change(|settings| {
+            *match name {
+                SourceName::YouTube => &mut settings.read_youtube,
+                SourceName::AudioPub => &mut settings.read_audiopub,
+                SourceName::Mastodon => &mut settings.read_mastodon,
+            } = on;
+        });
+        let label = name.label();
+        if !on {
+            self.stop_source(name);
+            // It may have ended by itself, which is no longer the news.
+            self.set_source(name, None);
+            self.notify(&format!("{label} off"));
+        } else if self.stream.borrow().is_some() {
+            match self.source(name) {
+                Ok(source) => {
+                    self.start_source(source);
+                    self.notify(&format!("Connecting to {label}"));
+                }
+                Err(error) => self.problem(&error),
+            }
+        } else {
+            self.show_sources();
+            self.notify(&format!("{label} on. It connects when you start reading chat."));
+        }
     }
 
     // Streams.
@@ -373,87 +538,50 @@ impl App {
     }
 
     fn start_stream(&self) {
-        let link = self.w.main.link.get_value().trim().to_string();
-        let audiopub = self.w.main.audiopub.get_value().trim().to_string();
-        self.change(|settings| {
-            settings.youtube_link = link.clone();
-            settings.audiopub = audiopub.clone();
-        });
-        let account = self
-            .mastodon_account()
-            .filter(|_| self.settings.borrow().read_mastodon);
-        if link.is_empty() && audiopub.is_empty() && account.is_none() {
+        let set_up: Vec<SourceName> =
+            SourceName::ALL.into_iter().filter(|name| self.is_set_up(*name)).collect();
+        if set_up.is_empty() {
             self.w.main.link.set_focus();
             return self.problem(
                 "Enter a YouTube live stream link or an AudioPub username, or sign in to \
                  Mastodon from the File menu.",
             );
         }
-        if !link.is_empty()
-            && let Err(error) = deckhand_youtube::video_id_from(&link)
-        {
-            self.w.main.link.set_focus();
-            return self.problem(&error.to_string());
-        }
-        let audiopub = if audiopub.is_empty() {
-            None
-        } else {
-            match deckhand_audiopub::target_from(&audiopub) {
-                Ok(target) => Some(target),
+        let mut sources = Vec::new();
+        for name in set_up.into_iter().filter(|name| self.is_on(*name)) {
+            match self.source(name) {
+                Ok(source) => sources.push(source),
                 Err(error) => {
-                    self.w.main.audiopub.set_focus();
-                    return self.problem(&error.to_string());
+                    match name {
+                        SourceName::YouTube => self.w.main.link.set_focus(),
+                        SourceName::AudioPub => self.w.main.audiopub.set_focus(),
+                        SourceName::Mastodon => {}
+                    }
+                    return self.problem(&error);
                 }
             }
-        };
-        let mastodon = match account {
-            None => None,
-            Some(account) => {
-                match deckhand_mastodon::MastodonSource::new(&account.server, account.token) {
-                    Ok(source) => Some(source),
-                    Err(error) => return self.problem(&error.to_string()),
-                }
-            }
-        };
+        }
+        if sources.is_empty() {
+            self.w.main.sources.set_focus();
+            return self.problem(
+                "Every source is off. Press Space on one in the Sources list to turn it on.",
+            );
+        }
 
         // Anything still being said belongs to before the stream.
         self.silence();
-        let mut session = Session::new(&self.settings.borrow(), now_secs());
-        let sources = [!link.is_empty(), audiopub.is_some(), mastodon.is_some()];
-        session.name_sources = sources.iter().filter(|used| **used).count() > 1;
-        *self.session.borrow_mut() = session;
+        *self.session.borrow_mut() = Session::new(&self.settings.borrow(), now_secs());
         self.no_summary_before.set(0);
         self.show_chat();
         self.show_spoken();
-        let number = self.stream_number.get() + 1;
-        self.stream_number.set(number);
-        let stop = Arc::new(AtomicBool::new(false));
-        let sender = |name| {
-            let send = self.send.clone();
-            move |event| {
-                let _ = send.send(Event::Source(number, name, event));
-            }
-        };
-        let mut connecting = Vec::new();
-        if !link.is_empty() {
-            sources::youtube(link, stop.clone(), sender(SourceName::YouTube));
-            connecting.push(SourceName::YouTube);
+        self.stream_number.set(self.stream_number.get() + 1);
+        *self.stream.borrow_mut() = Some(Vec::new());
+        let names: Vec<&str> = sources.iter().map(|source| source.name().label()).collect();
+        for source in sources {
+            self.start_source(source);
         }
-        if let Some(target) = audiopub {
-            sources::audiopub(target, stop.clone(), sender(SourceName::AudioPub));
-            connecting.push(SourceName::AudioPub);
-        }
-        if let Some(source) = mastodon {
-            sources::mastodon(source, stop.clone(), sender(SourceName::Mastodon));
-            connecting.push(SourceName::Mastodon);
-        }
-        for name in &connecting {
-            self.set_source(*name, "connecting");
-        }
-        *self.stream.borrow_mut() = Some(stop);
         self.w.main.start.set_label(END);
         self.sound(SoundEvent::Start);
-        let names: Vec<&str> = connecting.iter().map(|name| name.label()).collect();
         self.notify(&format!("Connecting to {}.", names.join(" and ")));
         // Reading chat needs no key, so only someone who'd hear nothing is told.
         if self.settings.borrow().reading_mode == ReadingMode::SummariesOnly
@@ -467,17 +595,19 @@ impl App {
     }
 
     fn end_stream(&self) {
-        let Some(stop) = self.stream.borrow_mut().take() else {
+        let Some(stream) = self.stream.borrow_mut().take() else {
             return self.notify("Deckhand isn't reading any chat");
         };
-        stop.store(true, Ordering::Relaxed);
-        // Events already on their way are for a stream that's over.
+        for reading in stream {
+            reading.stop.store(true, Ordering::Relaxed);
+        }
+        // Answers already on their way are for a stream that's over.
         self.stream_number.set(self.stream_number.get() + 1);
         self.summarising.set(false);
         self.silence();
-        self.set_source(SourceName::YouTube, "off");
-        self.set_source(SourceName::AudioPub, "off");
-        self.set_source(SourceName::Mastodon, "off");
+        for name in SourceName::ALL {
+            self.set_source(name, None);
+        }
         self.w.main.start.set_label(START);
         self.sound(SoundEvent::Stop);
         let log = std::mem::take(&mut self.session.borrow_mut().log);
@@ -501,27 +631,29 @@ impl App {
         let label = name.label();
         match event {
             SourceEvent::Up => {
-                if self.set_source(name, "connected") {
+                if self.set_source(name, Some("connected")) {
                     self.notify(&format!("{label} connected"));
                 }
             }
             SourceEvent::NotLive => {
-                if self.set_source(name, "waiting for the stream to start") {
+                if self.set_source(name, Some("waiting for the stream to start")) {
                     self.notify(&format!("Not live on {label} yet. Deckhand will keep looking."));
                 }
             }
             SourceEvent::Trouble(why) => {
                 self.session.borrow_mut().log(&format!("{label} connection trouble: {why}"));
-                if self.set_source(name, "connection trouble, trying again") {
+                if self.set_source(name, Some("connection trouble, trying again")) {
                     self.problem(&format!("{label} connection trouble, trying again: {why}"));
                 }
             }
             SourceEvent::Stopped(why) if why.is_empty() => {
-                self.set_source(name, "chat has ended");
+                self.stop_source(name);
+                self.set_source(name, Some("chat has ended"));
                 self.notify(&format!("{label} chat has ended"));
             }
             SourceEvent::Stopped(why) => {
-                self.set_source(name, "off, after a problem");
+                self.stop_source(name);
+                self.set_source(name, Some("off, after a problem"));
                 self.problem(&format!("{label} is off. {why}"));
             }
             SourceEvent::Message(message) => {
@@ -583,6 +715,11 @@ impl App {
                 Ok(()) => {
                     self.change(|settings| settings.read_mastodon = true);
                     self.notify(&format!("Signed in to Mastodon as {}", account.name));
+                    self.show_sources();
+                    // Already reading chat, so there's no reason to wait.
+                    if self.stream.borrow().is_some() {
+                        self.turn_source(SourceName::Mastodon, true);
+                    }
                 }
                 Err(error) => self.problem(&error),
             },
@@ -600,6 +737,8 @@ impl App {
         if let Err(error) = Secret::MastodonAccount.store("") {
             return self.problem(&error);
         }
+        self.stop_source(SourceName::Mastodon);
+        self.set_source(SourceName::Mastodon, None);
         self.notify("Signed out of Mastodon");
         let send = self.send.clone();
         std::thread::spawn(move || {
@@ -1134,8 +1273,14 @@ impl App {
     fn tick(&self) {
         while let Ok(event) = self.receive.try_recv() {
             match event {
-                Event::Source(stream, name, event) => {
-                    if stream == self.stream_number.get() {
+                Event::Source(number, name, event) => {
+                    let current = self
+                        .stream
+                        .borrow()
+                        .iter()
+                        .flatten()
+                        .any(|reading| reading.number == number);
+                    if current {
                         self.source_event(name, event);
                     }
                 }
@@ -1361,12 +1506,9 @@ pub fn build() {
         talking: RefCell::new(Talking::Nothing),
         line_number: Cell::new(0),
         stream: RefCell::new(None),
+        last_reading: Cell::new(0),
         stream_number: Cell::new(0),
-        source_states: RefCell::new([
-            (SourceName::YouTube, "off".into()),
-            (SourceName::AudioPub, "off".into()),
-            (SourceName::Mastodon, "off".into()),
-        ]),
+        source_states: RefCell::new(SourceName::ALL.map(|name| (name, None))),
         listening: RefCell::new(None),
         question_number: Cell::new(0),
         signing_in: RefCell::new(None),

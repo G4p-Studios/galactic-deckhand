@@ -54,8 +54,10 @@ used, not in a separate maze.
 
 Live operation, minimal settings:
 
-- Stream title and source status list: YouTube, Mastodon, AudioPub,
-  each connected, connecting, or off, in words.
+- Sources list: YouTube, AudioPub and Mastodon, each saying in words what
+  it's doing or waiting for, such as connected, ready, or no link
+  entered. Space or Enter turns one on or off, straight away if chat is
+  being read, and that's remembered.
 - Unified chat list, display names not handles, source named when
   there are several.
 - Buttons with shortcuts: start or stop reading chat, check in, talk to Deckhand,
