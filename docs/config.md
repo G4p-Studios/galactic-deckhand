@@ -69,9 +69,6 @@ Live operation, minimal settings:
 - Save Deckhand audio to recording folder checkbox, with folder
   picker.
 - Reading mode: read every message, summaries only, or both.
-- Snark level: Off, Mild, Full. Default Full. Liam toned LBot down
-  and his viewers mourned the jerk era; Deckhand keeps the snark in
-  and lets other streamers turn it down if they want.
 
 ### Log
 
@@ -132,6 +129,18 @@ Read-only honesty, no settings except pricing:
   so cost can be computed. Zero means unknown; the tab then shows
   tokens with zero cost rather than inventing a number.
 - Reset usage button, for per-stream accounting.
+
+## Personality
+
+In File, Personality:
+
+- Name: what the streamer calls the bot, default Deckhand. It's on the
+  Ask and Talk buttons, the dashboard, in the log and in announcements,
+  and the bot is told it's who they mean. The program itself is still
+  Galactic Deckhand.
+- Snark level: Off, Mild, Full. Default Full. Liam toned LBot down
+  and his viewers mourned the jerk era; Deckhand keeps the snark in
+  and lets other streamers turn it down if they want.
 
 ## Provider settings
 

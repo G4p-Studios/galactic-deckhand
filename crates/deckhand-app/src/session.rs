@@ -22,6 +22,8 @@ pub struct Session {
     pub rules: StandingRules,
     reading: ReadingMode,
     catch_up_secs: u64,
+    /// The bot's name, for the log.
+    name: String,
     /// Whether to say where each message is from, as there are several places.
     pub name_sources: bool,
     /// Queued messages, by id, in case they end up missed.
@@ -57,6 +59,7 @@ impl Session {
             self.rules.add(rule.clone());
         }
         self.reading = settings.reading_mode;
+        self.name = settings.name.clone();
         self.catch_up_secs = settings.catch_up_secs;
         self.missed.interval_secs = settings.summary_interval_secs;
         self.missed.count_threshold = settings.summary_count;
@@ -122,7 +125,7 @@ impl Session {
             self.waiting.remove(id);
         }
         self.spoken.push(line.text.clone());
-        self.log(&format!("Deckhand said: {}", line.text));
+        self.log(&format!("{} said: {}", self.name, line.text));
         Some(line)
     }
 
@@ -175,11 +178,12 @@ mod tests {
 
     #[test]
     fn a_message_is_shown_spoken_and_not_missed() {
-        let mut session = session(|_| {});
+        let mut session = session(|settings| settings.name = "Sample".into());
         session.ingest(chat("1", "hello", 1000), 1000);
         assert_eq!(session.chat[0].1, "Viewer: hello");
         assert_eq!(session.next_line(1000).unwrap().text, "Viewer: hello");
         assert_eq!(session.spoken.len(), 1);
+        assert!(session.log[1].ends_with("Sample said: Viewer: hello"));
         assert_eq!(session.missed.pending_len(), 0);
         assert!(session.next_line(1000).is_none());
     }

@@ -3,7 +3,7 @@
 
 use super::form::Form;
 use super::*;
-use crate::settings::Transcriber;
+use crate::settings::{Snark, Transcriber};
 use deckhand_providers::services::ModelUse;
 
 struct Asking {
@@ -78,6 +78,32 @@ fn saved(app: &App, result: Result<(), String>, what: &str) {
         Ok(()) => app.notify(&format!("{what} saved")),
         Err(error) => app.problem(&error),
     }
+}
+
+/// Who the bot is.
+pub fn personality(app: &App) {
+    let settings = app.settings.borrow().clone();
+    let asking = Asking::new(app, "Personality");
+    let form = &asking.form;
+    let name = form.text("Name", &settings.name, TextCtrlStyle::Default);
+    name.set_max_length(LONGEST_NAME);
+    let snark = form.choice("Snark level", &["Off", "Mild", "Full"], settings.snark as usize);
+    if !asking.run(&name) {
+        return;
+    }
+    let typed = name.get_value().split_whitespace().collect::<Vec<_>>().join(" ");
+    app.change(|settings| {
+        // Clearing it is the way back to the name it came with.
+        settings.name =
+            if typed.is_empty() { Persona::DEFAULT_NAME.to_string() } else { typed };
+        settings.snark = match snark.get_selection() {
+            Some(0) => Snark::Off,
+            Some(1) => Snark::Mild,
+            _ => Snark::Full,
+        };
+    });
+    app.use_name();
+    app.notify(&format!("{} reporting for duty", app.name()));
 }
 
 /// Every service's key, in one place.

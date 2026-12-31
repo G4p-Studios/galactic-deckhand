@@ -3,7 +3,7 @@
 
 use super::form::Form;
 use super::*;
-use crate::settings::{ReadingMode, Snark};
+use crate::settings::ReadingMode;
 
 pub const NAMES: [&str; 6] = ["Main", "Log", "Mix", "Rules", "Devices", "Usage"];
 
@@ -14,7 +14,9 @@ pub struct MainTab {
     pub sources: QuietList<&'static str>,
     pub chat: QuietList<String>,
     pub text: TextCtrl,
+    pub ask: Button,
     pub talk: Button,
+    pub panel: Panel,
 }
 
 pub fn main(form: &Form, settings: &Settings) -> MainTab {
@@ -38,8 +40,9 @@ pub fn main(form: &Form, settings: &Settings) -> MainTab {
 
     let text = form.text("Speak text", "", TextCtrlStyle::ProcessEnter);
     text.on_text_enter(|_| with_app(App::speak_text));
+    // `App::use_name` names the bot on the buttons that are for it.
     let [speak, ask, talk, check_in, stop] =
-        form.buttons(["S&peak", "&Ask Deckhand", TALK, "&Check in", "S&top talking"]);
+        form.buttons(["S&peak", "&Ask", "Tal&k", "&Check in", "S&top talking"]);
     talk.on_click(|_| with_app(App::talk));
     speak.on_click(|_| with_app(App::speak_text));
     ask.on_click(|_| with_app(App::ask));
@@ -59,20 +62,11 @@ pub fn main(form: &Form, settings: &Settings) -> MainTab {
         };
         with_app(|app| app.change(|settings| settings.reading_mode = mode));
     });
-    let snark = form.choice("Snark level", &["Off", "Mild", "Full"], settings.snark as usize);
-    snark.on_selection_changed(move |_| {
-        let level = match snark.get_selection() {
-            Some(0) => Snark::Off,
-            Some(1) => Snark::Mild,
-            _ => Snark::Full,
-        };
-        with_app(|app| app.change(|settings| settings.snark = level));
-    });
-    MainTab { link, audiopub, start, sources, chat, text, talk }
+    MainTab { link, audiopub, start, sources, chat, text, ask, talk, panel: form.panel }
 }
 
 pub fn log(form: &Form, settings: &Settings) -> QuietList<usize> {
-    let list = form.list("What Deckhand said", 1);
+    let list = form.list("Said aloud", 1);
     list.set_start_at_end(true);
     let [clear] = form.buttons(["&Clear log"]);
     clear.on_click(|_| {
@@ -116,7 +110,7 @@ pub fn mix(
     overlay: Option<&OverlayServer>,
     access: Option<&Access>,
 ) -> MixTab {
-    let voice = form.slider("Deckhand's voice on the stream output", settings.voice_volume);
+    let voice = form.slider("Voice on the stream output", settings.voice_volume);
     voice.on_slider(move |_| {
         with_app(|app| app.change(|settings| settings.voice_volume = percent(&voice)));
     });
@@ -373,8 +367,8 @@ pub struct DevicesTab {
 
 pub fn devices(form: &Form, settings: &Settings) -> DevicesTab {
     let playback = form.choice("Your playback device", &[], 0);
-    let stream = form.choice("Stream output, for OBS to capture Deckhand on its own", &[], 0);
-    let microphone = form.choice("Microphone for talking to Deckhand", &[], 0);
+    let stream = form.choice("Stream output, for OBS to capture the voice and sound cues on their own", &[], 0);
+    let microphone = form.choice("Microphone for voice input", &[], 0);
     let pack = form.choice("Sound pack", &[], 0);
     let about_pack = form.text("About this sound pack", "", TextCtrlStyle::ReadOnly);
     pack.on_selection_changed(move |_| describe_pack(&pack, &about_pack));

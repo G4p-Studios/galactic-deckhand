@@ -36,7 +36,7 @@ pub mod services;
 use std::fmt;
 use std::time::Duration;
 
-use deckhand_core::{Message, SnarkLevel, StandingRules, UsageTracker};
+use deckhand_core::{Message, Persona, StandingRules, UsageTracker};
 
 /// An API key, supplied by the caller, held in memory only.
 ///
@@ -147,7 +147,7 @@ pub trait BrainProvider: Send {
     fn summarise(
         &mut self,
         messages: &[Message],
-        snark: SnarkLevel,
+        persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError>;
 
@@ -157,7 +157,7 @@ pub trait BrainProvider: Send {
         &mut self,
         question: &str,
         recent: &[Message],
-        snark: SnarkLevel,
+        persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError>;
 
@@ -198,24 +198,27 @@ pub fn record_tts(usage: &mut UsageTracker, audio: &SpeechAudio) {
 ///
 /// Kept as a pure function so tests can prove the personality and the
 /// rules actually reach the provider, not just the settings screen.
-pub fn system_prompt(purpose: Purpose, snark: SnarkLevel, rules: &StandingRules) -> String {
+pub fn system_prompt(purpose: Purpose, persona: &Persona, rules: &StandingRules) -> String {
+    let name = &persona.name;
     let job = match purpose {
         Purpose::Summary => {
-            "You are Galactic Deckhand, the broadcast assistant for a live \
-             streamer. Summarise the chat messages the streamer missed, \
+            "Summarise the chat messages the streamer missed, \
              grouped by topic, naming who said what. Keep it short enough \
              to speak aloud. Quote people exactly or not at all: never put \
              words in anyone's mouth, and never merge two people into one \
              quote. If nothing much happened, say so in one line."
         }
         Purpose::Answer => {
-            "You are Galactic Deckhand, the broadcast assistant for a live \
-             streamer. Answer the streamer's question directly and briefly, \
+            "Answer the streamer's question directly and briefly, \
              in words that work spoken aloud. Use the recent chat for \
              context when it helps, and quote people exactly or not at all."
         }
     };
-    let mut prompt = format!("{job}\n\nPersonality: {}", snark.prompt_instruction());
+    let mut prompt = format!(
+        "You are {name}, the broadcast assistant for a live streamer. When anyone \
+         says {name}, they mean you. {job}\n\nPersonality: {}",
+        persona.snark.prompt_instruction()
+    );
     let rules_block = rules.prompt_block();
     if !rules_block.is_empty() {
         prompt.push_str("\n\n");
@@ -369,13 +372,13 @@ impl OpenAiCompatible {
         &self,
         purpose: Purpose,
         user_prompt: &str,
-        snark: SnarkLevel,
+        persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
         self.require_key()?;
         let request = build_chat_request(
             &self.config.model,
-            &system_prompt(purpose, snark, rules),
+            &system_prompt(purpose, persona, rules),
             user_prompt,
         );
         let response = self
@@ -395,20 +398,20 @@ impl BrainProvider for OpenAiCompatible {
     fn summarise(
         &mut self,
         messages: &[Message],
-        snark: SnarkLevel,
+        persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
-        self.chat(Purpose::Summary, &summary_prompt(messages), snark, rules)
+        self.chat(Purpose::Summary, &summary_prompt(messages), persona, rules)
     }
 
     fn answer(
         &mut self,
         question: &str,
         recent: &[Message],
-        snark: SnarkLevel,
+        persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
-        self.chat(Purpose::Answer, &answer_prompt(question, recent), snark, rules)
+        self.chat(Purpose::Answer, &answer_prompt(question, recent), persona, rules)
     }
 
     fn name(&self) -> &str {
@@ -622,11 +625,11 @@ impl BrainProvider for FakeBrain {
     fn summarise(
         &mut self,
         messages: &[Message],
-        snark: SnarkLevel,
+        persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
         self.summary_calls += 1;
-        self.last_system_prompt = system_prompt(Purpose::Summary, snark, rules);
+        self.last_system_prompt = system_prompt(Purpose::Summary, persona, rules);
         self.last_user_prompt = summary_prompt(messages);
         let text = if messages.is_empty() {
             "Nothing missed. Chat behaved itself, suspiciously.".to_string()
@@ -650,11 +653,11 @@ impl BrainProvider for FakeBrain {
         &mut self,
         question: &str,
         recent: &[Message],
-        snark: SnarkLevel,
+        persona: &Persona,
         rules: &StandingRules,
     ) -> Result<Completion, ProviderError> {
         self.answer_calls += 1;
-        self.last_system_prompt = system_prompt(Purpose::Answer, snark, rules);
+        self.last_system_prompt = system_prompt(Purpose::Answer, persona, rules);
         self.last_user_prompt = answer_prompt(question, recent);
         Ok(Completion {
             text: format!("Fake answer to: {question}"),
@@ -694,6 +697,11 @@ impl TtsProvider for FakeTts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deckhand_core::SnarkLevel;
+
+    fn persona(name: &str, snark: SnarkLevel) -> Persona {
+        Persona { name: name.to_string(), snark }
+    }
     use deckhand_core::{MessageKind, Source};
 
     fn msg(id: &str, author: &str, text: &str) -> Message {
@@ -712,16 +720,22 @@ mod tests {
     }
 
     #[test]
-    fn system_prompt_carries_snark_rules_and_quoting_rule() {
+    fn system_prompt_carries_name_snark_rules_and_quoting_rule() {
         let mut rules = StandingRules::new();
         rules.add("No spoilers");
-        let prompt = system_prompt(Purpose::Summary, SnarkLevel::Full, &rules);
+        let prompt = system_prompt(Purpose::Summary, &persona("Sample", SnarkLevel::Full), &rules);
+        assert!(prompt.starts_with("You are Sample, "), "{prompt}");
+        assert!(!prompt.contains("Deckhand"), "{prompt}");
         assert!(prompt.contains("snarky"), "snark instruction missing: {prompt}");
         assert!(prompt.contains("- No spoilers"), "rule missing: {prompt}");
         assert!(prompt.contains("Quote people exactly or not at all"));
         assert!(prompt.contains("Standing rules override"));
 
-        let quiet = system_prompt(Purpose::Answer, SnarkLevel::Off, &StandingRules::new());
+        let quiet = system_prompt(
+            Purpose::Answer,
+            &persona("Sample", SnarkLevel::Off),
+            &StandingRules::new(),
+        );
         assert!(quiet.contains("No jokes"));
         assert!(!quiet.contains("Standing rules from the streamer"));
     }
@@ -819,7 +833,7 @@ mod tests {
         let mut provider = OpenAiCompatible::new(OpenAiConfig::default());
         let rules = StandingRules::new();
         assert_eq!(
-            provider.summarise(&[], SnarkLevel::Full, &rules),
+            provider.summarise(&[], &Persona::default(), &rules),
             Err(ProviderError::MissingKey)
         );
         assert_eq!(
@@ -848,7 +862,7 @@ mod tests {
         rules.add("Be nice to first time chatters");
         let messages = vec![msg("1", "George Wu", "hello"), msg("2", "Chloe", "hi")];
         let completion = brain
-            .summarise(&messages, SnarkLevel::Full, &rules)
+            .summarise(&messages, &Persona::default(), &rules)
             .unwrap();
         assert!(completion.text.contains("2 messages"));
         assert!(brain.last_system_prompt.contains("snarky"));
@@ -858,7 +872,7 @@ mod tests {
         let mut usage = UsageTracker::new();
         record_completion(&mut usage, Purpose::Summary, &completion);
         let answer = brain
-            .answer("what happened", &messages, SnarkLevel::Mild, &rules)
+            .answer("what happened", &messages, &persona("Sample", SnarkLevel::Mild), &rules)
             .unwrap();
         record_completion(&mut usage, Purpose::Answer, &answer);
         assert_eq!(usage.purpose("summary").unwrap().calls, 1);

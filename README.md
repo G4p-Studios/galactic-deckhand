@@ -10,7 +10,8 @@ reads chat, summarises what you missed, answers when you talk to it, and
 everything it says appears as subtitles on your stream for sighted
 viewers. The snarky humour stays in. Liam toned LBot down and his
 viewers mourned the jerk era; Deckhand has a snark level setting,
-default Full, and other streamers can turn it down if they want.
+default Full, and other streamers can turn it down if they want, or
+give the bot a name of their own.
 
 ## Status
 

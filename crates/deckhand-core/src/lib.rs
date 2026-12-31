@@ -39,6 +39,26 @@ pub enum SnarkLevel {
     Full,
 }
 
+/// Who the bot is: the name the streamer gave it, and how it carries on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Persona {
+    pub name: String,
+    pub snark: SnarkLevel,
+}
+
+impl Persona {
+    pub const DEFAULT_NAME: &'static str = "Deckhand";
+}
+
+impl Default for Persona {
+    fn default() -> Self {
+        Self {
+            name: Self::DEFAULT_NAME.to_string(),
+            snark: SnarkLevel::default(),
+        }
+    }
+}
+
 impl SnarkLevel {
     pub fn label(self) -> &'static str {
         match self {

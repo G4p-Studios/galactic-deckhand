@@ -2,6 +2,7 @@
 //! secrets, which only ever go in Windows Credential Manager. See
 //! `docs/config.md`.
 
+use deckhand_core::{Persona, SnarkLevel};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use windows::Win32::Security::Credentials::{
@@ -27,7 +28,7 @@ pub enum Snark {
     Full,
 }
 
-impl From<Snark> for deckhand_core::SnarkLevel {
+impl From<Snark> for SnarkLevel {
     fn from(snark: Snark) -> Self {
         match snark {
             Snark::Off => Self::Off,
@@ -83,6 +84,8 @@ pub struct Settings {
     /// Empty when Mastodon isn't used.
     pub mastodon_server: String,
     pub reading_mode: ReadingMode,
+    /// What the streamer calls the bot.
+    pub name: String,
     pub snark: Snark,
 
     pub save_log: bool,
@@ -157,6 +160,7 @@ impl Default for Settings {
             audiopub: String::new(),
             mastodon_server: String::new(),
             reading_mode: ReadingMode::default(),
+            name: Persona::DEFAULT_NAME.into(),
             snark: Snark::default(),
             save_log: true,
             voice_volume: 100,
@@ -214,6 +218,10 @@ pub fn folder() -> PathBuf {
 }
 
 impl Settings {
+    pub fn persona(&self) -> Persona {
+        Persona { name: self.name.clone(), snark: self.snark.into() }
+    }
+
     /// The voice chosen for the engine in use, as the engine calls it. A
     /// screen reader has its own.
     pub fn voice(&mut self) -> Option<&mut String> {

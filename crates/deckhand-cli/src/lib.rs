@@ -16,7 +16,7 @@
 //! printing; the decisions live here.
 
 use deckhand_core::{
-    EnqueueOutcome, FilterOutcome, Filters, Message, MessageKind, Priority, SnarkLevel,
+    EnqueueOutcome, FilterOutcome, Filters, Message, MessageKind, Persona, Priority,
     Source, SpeechQueue, SpokenLine, StandingRules, SummaryScheduler, UsageTracker,
 };
 use deckhand_providers::{
@@ -31,7 +31,7 @@ pub struct Pipeline {
     pub scheduler: SummaryScheduler,
     pub rules: StandingRules,
     pub usage: UsageTracker,
-    pub snark: SnarkLevel,
+    pub persona: Persona,
     pub sound_pack: SoundPack,
     /// Recent messages kept for answer context, oldest first.
     recent: Vec<Message>,
@@ -53,7 +53,7 @@ impl Pipeline {
             rules: StandingRules::new(),
             usage: UsageTracker::new(),
             // Default Full. Liam toned his down; we do not.
-            snark: SnarkLevel::Full,
+            persona: Persona::default(),
             sound_pack,
             recent: Vec::new(),
             recent_cap: 50,
@@ -191,7 +191,7 @@ impl Pipeline {
         }
         let batch = self.scheduler.take_batch(now_secs);
         let count = batch.len();
-        match brain.summarise(&batch, self.snark, &self.rules) {
+        match brain.summarise(&batch, &self.persona, &self.rules) {
             Ok(completion) => {
                 record_completion(&mut self.usage, Purpose::Summary, &completion);
                 self.queue.enqueue(SpokenLine::bot(
@@ -229,7 +229,7 @@ impl Pipeline {
                     .to_string(),
             ];
         };
-        match brain.answer(question, &self.recent, self.snark, &self.rules) {
+        match brain.answer(question, &self.recent, &self.persona, &self.rules) {
             Ok(completion) => {
                 record_completion(&mut self.usage, Purpose::Answer, &completion);
                 self.queue.enqueue(SpokenLine::bot(
@@ -414,7 +414,7 @@ mod tests {
             fn summarise(
                 &mut self,
                 _messages: &[Message],
-                _snark: SnarkLevel,
+                _persona: &Persona,
                 _rules: &StandingRules,
             ) -> Result<deckhand_providers::Completion, ProviderError> {
                 Err(ProviderError::Http("connection refused".to_string()))
@@ -423,7 +423,7 @@ mod tests {
                 &mut self,
                 _question: &str,
                 _recent: &[Message],
-                _snark: SnarkLevel,
+                _persona: &Persona,
                 _rules: &StandingRules,
             ) -> Result<deckhand_providers::Completion, ProviderError> {
                 Err(ProviderError::Http("connection refused".to_string()))
@@ -501,6 +501,6 @@ mod tests {
 
     #[test]
     fn snark_defaults_to_full_in_pipeline() {
-        assert_eq!(pipeline().snark, SnarkLevel::Full);
+        assert_eq!(pipeline().persona.snark, deckhand_core::SnarkLevel::Full);
     }
 }

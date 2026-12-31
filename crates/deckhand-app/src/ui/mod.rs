@@ -15,7 +15,7 @@ use crate::sources::{self, SourceEvent, SourceName};
 use crate::speech;
 use crate::voice::{self, Speech, Voice};
 use crate::whisper::{self, MODELS, Model};
-use deckhand_core::{Message, Priority, SpokenLine, UsageTracker};
+use deckhand_core::{Message, Persona, Priority, SpokenLine, UsageTracker};
 use deckhand_overlay::{Access, DashboardCommand, OverlayServer};
 use deckhand_providers::{
     ApiKey, BrainProvider, Completion, OpenAiCompatible, OpenAiConfig, Pricing, ProviderError,
@@ -39,7 +39,6 @@ use wxdragon::prelude::*;
 
 const START: &str = "&Start reading chat";
 const END: &str = "&Stop reading chat";
-const TALK: &str = "Tal&k to Deckhand";
 const FINISH_TALKING: &str = "Finish tal&king";
 const TICK_MS: i32 = 50;
 /// How long to leave a provider alone after a summary fails.
@@ -52,6 +51,9 @@ const ID_EXIT: Id = 6004;
 const ID_HOTKEY: Id = 6005;
 const ID_SPEECH_TO_TEXT: Id = 6006;
 const ID_ACCOUNTS: Id = 6007;
+const ID_PERSONALITY: Id = 6008;
+/// In characters. It has to fit on a button.
+const LONGEST_NAME: usize = 40;
 const ID_START: Id = 6010;
 const ID_CHECK_IN: Id = 6011;
 const ID_STOP: Id = 6012;
@@ -185,6 +187,34 @@ impl App {
     fn notify(&self, text: &str) {
         self.w.status.set_status_text(text, 0);
         speech::announce(text, false);
+    }
+
+    /// What the streamer calls the bot.
+    fn name(&self) -> String {
+        self.settings.borrow().name.clone()
+    }
+
+    /// Puts the bot's name wherever it's shown.
+    fn use_name(&self) {
+        let name = self.name();
+        // An ampersand in a label marks the next letter as its key.
+        let shown = name.replace('&', "&&");
+        let main = &self.w.main;
+        // Screen readers would read out both ampersands, so they're told the
+        // name as it is.
+        main.ask.set_label(&format!("&Ask {shown}"));
+        crate::acc::name(&main.ask, &format!("Ask {name}"));
+        if self.listening.borrow().is_none() {
+            main.talk.set_label(&format!("Tal&k to {shown}"));
+            crate::acc::name(&main.talk, &format!("Talk to {name}"));
+        }
+        main.panel.layout();
+        if let Some(item) = self.w.frame.get_menu_bar().and_then(|bar| bar.find_item(ID_TALK)) {
+            item.set_label(&format!("Tal&k to {shown}\tCtrl+T"));
+        }
+        if let Some(overlay) = &self.overlay {
+            overlay.set_name(&name);
+        }
     }
 
     fn problem(&self, text: &str) {
@@ -507,7 +537,7 @@ impl App {
         let text = self.w.main.text.get_value().trim().to_string();
         self.w.main.text.set_focus();
         if text.is_empty() {
-            return self.notify("Type what Deckhand should say first");
+            return self.notify(&format!("Type what {} should say first", self.name()));
         }
         self.w.main.text.set_value("");
         self.say(text, Priority::Urgent);
@@ -833,6 +863,7 @@ impl App {
         let stop = Arc::new(AtomicBool::new(false));
         *self.listening.borrow_mut() = Some(stop.clone());
         self.w.main.talk.set_label(FINISH_TALKING);
+        crate::acc::name(&self.w.main.talk, "Finish talking");
         let send = self.send.clone();
         microphone::listen(self.settings.borrow().microphone.clone(), stop, move |heard| {
             let _ = send.send(Event::Microphone(number, heard));
@@ -845,7 +876,7 @@ impl App {
             return false;
         };
         stop.store(true, Ordering::Relaxed);
-        self.w.main.talk.set_label(TALK);
+        self.use_name();
         true
     }
 
@@ -860,9 +891,10 @@ impl App {
         self.close_microphone();
         match heard {
             Heard::Listening => {}
-            Heard::Nothing => self.problem(
-                "Deckhand didn't hear anything. Check the microphone on the Devices tab.",
-            ),
+            Heard::Nothing => self.problem(&format!(
+                "{} didn't hear anything. Check the microphone on the Devices tab.",
+                self.name()
+            )),
             Heard::Failed(error) => self.problem(&format!("{error}.")),
             Heard::Recording { samples, rate } => {
                 let online = self.settings.borrow().transcriber == Transcriber::OpenAi;
@@ -895,7 +927,8 @@ impl App {
         let words = match words {
             Ok(words) => words,
             Err(error) => {
-                return self.problem(&format!("Deckhand couldn't make out what you said: {error}."));
+                let name = self.name();
+                return self.problem(&format!("{name} couldn't make out what you said: {error}."));
             }
         };
         if billed_minutes > 0.0 {
@@ -903,7 +936,7 @@ impl App {
             self.show_usage();
         }
         if words.is_empty() {
-            return self.problem("Deckhand didn't catch any words.");
+            return self.problem(&format!("{} didn't catch any words.", self.name()));
         }
         // Not read out, since they've only just said it.
         let line = format!("You asked: {words}");
@@ -925,14 +958,14 @@ impl App {
     ) {
         let send = self.send.clone();
         let stream = self.stream_number.get();
-        let snark = self.settings.borrow().snark.into();
+        let persona = self.settings.borrow().persona();
         let rules = self.session.borrow().rules.clone();
         let recent = self.session.borrow().recent().to_vec();
         std::thread::spawn(move || {
             let mut brain = OpenAiCompatible::new(config);
             let result = match purpose {
-                Purpose::Summary => brain.summarise(&batch, snark, &rules),
-                Purpose::Answer => brain.answer(&question, &recent, snark, &rules),
+                Purpose::Summary => brain.summarise(&batch, &persona, &rules),
+                Purpose::Answer => brain.answer(&question, &recent, &persona, &rules),
             };
             let _ = send.send(Event::Brain(stream, purpose, batch, result));
         });
@@ -1010,7 +1043,7 @@ impl App {
                 self.no_summary_before.set(now_secs() + RETRY_SUMMARY_SECS);
                 self.problem(&format!("The summary failed: {error}. What you missed is kept."));
             }
-            Err(error) => self.problem(&format!("Asking Deckhand failed: {error}.")),
+            Err(error) => self.problem(&format!("Asking {} failed: {error}.", self.name())),
         }
     }
 
@@ -1082,6 +1115,7 @@ impl App {
     fn command(&self, id: Id) {
         match id {
             ID_ACCOUNTS => dialogs::accounts(self),
+            ID_PERSONALITY => dialogs::personality(self),
             ID_PROVIDER => dialogs::provider(self),
             ID_VOICE => dialogs::voice(self),
             ID_MASTODON => dialogs::mastodon(self),
@@ -1105,6 +1139,7 @@ impl App {
 
 fn menu_bar() -> MenuBar {
     let file = Menu::builder()
+        .append_item(ID_PERSONALITY, "&Personality...", "")
         .append_item(ID_ACCOUNTS, "Accounts and &keys...", "")
         .append_item(ID_PROVIDER, "Summaries and &answers...", "")
         .append_item(ID_VOICE, "&Voice...", "")
@@ -1116,7 +1151,7 @@ fn menu_bar() -> MenuBar {
         .build();
     let deckhand = Menu::builder()
         .append_item(ID_START, "&Start or stop reading chat\tCtrl+E", "")
-        .append_item(ID_TALK, "Tal&k to Deckhand\tCtrl+T", "")
+        .append_item(ID_TALK, "Tal&k\tCtrl+T", "")
         .append_item(ID_CHECK_IN, "&Check in\tCtrl+K", "")
         .append_item(ID_STOP, "S&top talking\tCtrl+.", "")
         .build();
@@ -1227,6 +1262,7 @@ pub fn build() {
     app.show_sources();
     app.show_usage();
     app.check_brain();
+    app.use_name();
 
     // `call_after` lets the menu finish closing before a dialog opens.
     frame.on_menu_selected(|event| {

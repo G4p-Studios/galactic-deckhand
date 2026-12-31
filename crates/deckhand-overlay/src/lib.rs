@@ -38,7 +38,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use deckhand_core::SpokenLine;
+use deckhand_core::{Persona, SpokenLine};
 
 /// A button pressed on the phone dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +184,8 @@ struct Shared {
     changed: Condvar,
     commands: Sender<DashboardCommand>,
     door: Mutex<Door>,
+    /// What the streamer calls the bot.
+    name: Mutex<String>,
 }
 
 /// The running server. Dropping it does not stop the listener thread;
@@ -210,6 +212,7 @@ impl OverlayServer {
             changed: Condvar::new(),
             commands: command_tx,
             door: Mutex::new(Door { access, wrong: 0, shut_until: None }),
+            name: Mutex::new(Persona::DEFAULT_NAME.to_string()),
         });
         let thread_shared = Arc::clone(&shared);
         thread::spawn(move || {
@@ -244,6 +247,11 @@ impl OverlayServer {
     pub fn dashboard_url(&self) -> String {
         let ip = network_address().unwrap_or(Ipv4Addr::LOCALHOST.into());
         format!("http://{}/dashboard", reached_at(self.addr, ip))
+    }
+
+    /// What the dashboard calls the bot.
+    pub fn set_name(&self, name: &str) {
+        *self.shared.name.lock().unwrap() = name.to_string();
     }
 
     /// Changes the code, which signs every phone out.
@@ -422,7 +430,9 @@ pub fn sign_in_page(problem: Option<&str>) -> String {
     )
 }
 
-pub fn dashboard_page() -> String {
+/// `name` is what the streamer calls the bot.
+pub fn dashboard_page(name: &str) -> String {
+    let name = name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     r#"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -440,7 +450,7 @@ pub fn dashboard_page() -> String {
 <p>Command dashboard. Buttons send commands to the app on your PC.</p>
 <button data-command="stop">Stop talking</button>
 <button data-command="check-in">Check in</button>
-<button data-command="talk">Talk to Deckhand</button>
+<button data-command="talk">Talk to {name}</button>
 <button data-command="end-stream">Stop reading chat</button>
 <p id="result" role="status" aria-live="polite"></p>
 <script>
@@ -471,7 +481,7 @@ pub fn dashboard_page() -> String {
 </body>
 </html>
 "#
-    .to_string()
+    .replace("{name}", &name)
 }
 
 /// JSON-escape a string for the event stream. Hand-rolled so the
@@ -613,7 +623,8 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             respond(&mut stream, "200 OK", "text/html; charset=utf-8", &subtitles_page(options));
         }
         ("GET", "/dashboard") if signed_in => {
-            respond(&mut stream, "200 OK", html, &dashboard_page());
+            let name = shared.name.lock().unwrap().clone();
+            respond(&mut stream, "200 OK", html, &dashboard_page(&name));
         }
         ("GET", "/dashboard" | "/sign-in") => {
             respond(&mut stream, "200 OK", html, &sign_in_page(None));
@@ -858,7 +869,8 @@ mod tests {
 
     #[test]
     fn dashboard_has_real_buttons_and_live_region() {
-        let page = dashboard_page();
+        let page = dashboard_page("Sample & <Co>");
+        assert!(page.contains(">Talk to Sample &amp; &lt;Co&gt;</button>"));
         for name in ["stop", "check-in", "talk", "end-stream"] {
             assert!(page.contains(&format!("data-command=\"{name}\"")), "{name}");
         }

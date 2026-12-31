@@ -31,7 +31,7 @@ impl ShortcutModel for Key {
     }
 
     fn action_name(&self, (): ()) -> String {
-        "Talk to Deckhand".to_string()
+        "Start or finish talking".to_string()
     }
 
     fn chord(&self, _tab: usize, (): ()) -> Option<KeyChord> {
@@ -75,9 +75,10 @@ pub fn register(app: &App) {
     REGISTERED.with(|slot| *slot.borrow_mut() = handle);
     if let Some(chord) = taken.first() {
         app.problem(&format!(
-            "Another program already uses {}, the global hotkey for talking to Deckhand. \
+            "Another program already uses {}, the global hotkey for talking to {}. \
              Choose another with File, Global hotkey.",
-            chord.to_shortcut_string()
+            chord.to_shortcut_string(),
+            app.name()
         ));
     }
 }

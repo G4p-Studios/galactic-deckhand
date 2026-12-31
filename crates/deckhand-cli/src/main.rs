@@ -250,7 +250,7 @@ fn main() {
     println!("Snark level: {}.", args.snark.label());
 
     let mut pipeline = Pipeline::new(sound_pack);
-    pipeline.snark = args.snark;
+    pipeline.persona.snark = args.snark;
     for rule in &args.rules {
         pipeline.rules.add(rule.clone());
     }
