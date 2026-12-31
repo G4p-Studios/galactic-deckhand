@@ -258,13 +258,17 @@ that installed copies will accept.
 3. Sign the installer. Building it again means signing it again.
 
    ```
-   minisign -Sm target\installer\deckhand_setup.exe -s $env:USERPROFILE\.minisign\deckhand.key
+   minisign -Sm target\installer\deckhand_setup.exe -x target\installer\deckhand_setup.exe.minisig -s $env:USERPROFILE\.minisign\deckhand.key
    ```
+
+   The key is of minisign 2's new kind, so it takes version 2 to use it.
+   Without `-x`, that calls the signature `.minisig2`, which Deckhand
+   doesn't look for.
 
 4. Check it, which should say "Signature and comment signature verified":
 
    ```
-   minisign -Vm target\installer\deckhand_setup.exe -p installer\minisign.pub
+   minisign -Vm target\installer\deckhand_setup.exe -x target\installer\deckhand_setup.exe.minisig -p installer\minisign.pub
    ```
 
 5. Publish a full release on GitHub, not a pre-release, tagged with the
