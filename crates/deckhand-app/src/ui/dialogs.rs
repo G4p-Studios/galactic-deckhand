@@ -80,6 +80,19 @@ fn saved(app: &App, result: Result<(), String>, what: &str) {
     }
 }
 
+pub fn about(app: &App) {
+    let text = concat!(
+        "Galactic Deckhand ",
+        env!("CARGO_PKG_VERSION"),
+        "\nA free and open source command ship for live broadcasting, by Alex Chapman. \
+         The successor to LiveChatter."
+    );
+    MessageDialog::builder(&app.w.frame, text, "About Galactic Deckhand")
+        .with_style(MessageDialogStyle::OK | MessageDialogStyle::IconInformation)
+        .build()
+        .show_modal();
+}
+
 /// Who the bot is.
 pub fn personality(app: &App) {
     let settings = app.settings.borrow().clone();

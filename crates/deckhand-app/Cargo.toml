@@ -28,6 +28,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "6"
 rodio = { version = "0.22", default-features = false, features = ["playback", "recording", "mp3", "wav"] }
+# Updates, from this project's GitHub releases. Used by Pubseed too.
+ship-shape = "0.6.1"
 # Whisper, for speech to text on this PC, and what downloading its model needs.
 # Ureq is set up as in deckhand-youtube, for the same reasons.
 whisper-rs = "0.16"
@@ -50,3 +52,4 @@ windows-core = "0.62"
 
 [build-dependencies]
 embed-manifest = "1.5.1"
+winresource = "0.1.34"

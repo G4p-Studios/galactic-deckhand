@@ -4,6 +4,7 @@
 mod dialogs;
 mod form;
 mod hotkey;
+mod updates;
 mod tabs;
 
 use crate::audio::Audio;
@@ -34,6 +35,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use ship_shape::ui::CheckTrigger;
 use std::time::{Duration, Instant};
 use wxdragon::prelude::*;
 
@@ -59,6 +61,9 @@ const ID_CHECK_IN: Id = 6011;
 const ID_STOP: Id = 6012;
 const ID_TALK: Id = 6013;
 const ID_TAB_FIRST: Id = 6020; // ..=6025
+const ID_CHECK_UPDATES: Id = 6030;
+const ID_UPDATES_AT_START: Id = 6031;
+const ID_ABOUT: Id = 6032;
 
 const OPENAI: &str = "https://api.openai.com/v1";
 const ADD_KEY: &str = "Add it with File, Accounts and keys.";
@@ -1125,6 +1130,20 @@ impl App {
             ID_EXIT => {
                 self.w.frame.close(false);
             }
+            ID_CHECK_UPDATES => updates::check(self, CheckTrigger::Manual),
+            ID_UPDATES_AT_START => {
+                let on = !self.settings.borrow().check_for_updates;
+                self.change(|settings| settings.check_for_updates = on);
+                if let Some(bar) = self.w.frame.get_menu_bar() {
+                    bar.check_item(ID_UPDATES_AT_START, on);
+                }
+                self.notify(if on {
+                    "Deckhand will check for updates when it starts"
+                } else {
+                    "Deckhand won't check for updates by itself"
+                });
+            }
+            ID_ABOUT => dialogs::about(self),
             ID_START => self.start_or_end(),
             ID_CHECK_IN => self.summarise(true),
             ID_STOP => self.stop_talking(),
@@ -1137,7 +1156,7 @@ impl App {
     }
 }
 
-fn menu_bar() -> MenuBar {
+fn menu_bar(updates_at_start: bool) -> MenuBar {
     let file = Menu::builder()
         .append_item(ID_PERSONALITY, "&Personality...", "")
         .append_item(ID_ACCOUNTS, "Accounts and &keys...", "")
@@ -1160,10 +1179,18 @@ fn menu_bar() -> MenuBar {
         let label = format!("&{name}\tCtrl+{}", index + 1);
         view = view.append_item(ID_TAB_FIRST + index as Id, &label, "");
     }
+    let help = Menu::builder()
+        .append_item(ID_CHECK_UPDATES, "Check for &updates...", "")
+        .append_check_item(ID_UPDATES_AT_START, "Check for updates when Deckhand &starts", "")
+        .append_separator()
+        .append_item(ID_ABOUT, "&About Galactic Deckhand", "")
+        .build();
+    help.check_item(ID_UPDATES_AT_START, updates_at_start);
     MenuBar::builder()
         .append(file, "&File")
         .append(deckhand, "&Deckhand")
         .append(view.build(), "&View")
+        .append(help, "&Help")
         .build()
 }
 
@@ -1216,7 +1243,7 @@ pub fn build() {
     sizer.add(&notebook, 1, SizerFlag::Expand, 0);
     root.set_sizer(sizer, true);
     let status = frame.create_status_bar(1, 0, ID_ANY as Id, "statusBar");
-    frame.set_menu_bar(menu_bar());
+    frame.set_menu_bar(menu_bar(settings.check_for_updates));
     speech::install(frame.get_handle());
 
     let (send, receive) = channel();
@@ -1297,10 +1324,15 @@ pub fn build() {
 
     frame.show(true);
     frame.centre();
+    // After an update, Windows would open the new copy behind other windows.
+    ship_shape::ui::bring_to_front_after_update(&frame);
     app.w.main.link.set_focus();
     app.open_audio(false);
     hotkey::register(&app);
     for notice in [settings_notice, overlay_problem].into_iter().flatten() {
         app.notify(&notice);
+    }
+    if app.settings.borrow().check_for_updates {
+        updates::check(&app, CheckTrigger::Automatic);
     }
 }

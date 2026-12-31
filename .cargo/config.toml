@@ -3,3 +3,14 @@
 # and `whisper.rs` checks for it.
 [env]
 GGML_NATIVE = "OFF"
+# Its release build otherwise loses its optimisation with Visual Studio, and
+# takes ten times as long to understand anything. Only whisper-rs-sys reads
+# these. /MT matches crt-static below.
+CMAKE_C_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG /MT"
+CMAKE_CXX_FLAGS_RELEASE = "/O2 /Ob2 /DNDEBUG /MT"
+
+# Link the C runtime into the program, so Deckhand runs on a PC that has never
+# had the Visual C++ redistributable installed. wxDragon and whisper.cpp are
+# built to match.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

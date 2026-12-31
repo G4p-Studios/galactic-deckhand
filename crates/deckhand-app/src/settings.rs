@@ -89,6 +89,8 @@ pub struct Settings {
     pub snark: Snark,
 
     pub save_log: bool,
+    /// Whether to look for a new version each time Deckhand starts.
+    pub check_for_updates: bool,
 
     /// Volumes on the stream output, in percent.
     pub voice_volume: u32,
@@ -163,6 +165,7 @@ impl Default for Settings {
             name: Persona::DEFAULT_NAME.into(),
             snark: Snark::default(),
             save_log: true,
+            check_for_updates: true,
             voice_volume: 100,
             cue_volume: 100,
             subtitles: true,

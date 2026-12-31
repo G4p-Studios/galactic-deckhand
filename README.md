@@ -159,7 +159,8 @@ before classification, words rather than symbols, nothing said twice.
    Provider traits, OpenAI compatible implementation and console
    demo done, and real playback. Voice input done, tested by
    Alex.
-7. Installer and release, same pattern as Pubseed.
+7. Installer and release, same pattern as Pubseed. Installer and
+   updates built, nothing released yet.
 8. Stream control module, and Discord, TeamTalk, Telegram via
    Galactic API, only after the above is stable.
 
@@ -212,6 +213,65 @@ cargo run -p deckhand-cli -- YOUTUBE_LIVE_URL
 Type `check-in`, `ask QUESTION`, `stop`, `usage` or `quit` while it
 runs. Nothing is played aloud; sounds are named in words.
 
+## Installer and updates
+
+The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```
+cargo build --release -p deckhand-app
+iscc installer\deckhand.iss
+```
+
+It's written to `target\installer\deckhand_setup.exe`. The version comes
+from `crates/deckhand-app/Cargo.toml`.
+
+Deckhand looks for a new version when it starts, unless that's turned
+off in the Help menu, and with Help, Check for updates. It looks at the
+latest release on GitHub, shows what's new, and if you agree downloads
+the new setup program, checks its signature, installs it out of sight
+and starts again. The dialogs and the rest are ship-shape's.
+
+### The signing key
+
+Updates are signed with [minisign](https://jedisct1.github.io/minisign/).
+Its public key, `installer/minisign.pub`, is built into the program, and
+a build without that file doesn't check for updates. The pair is made
+once, by the person who'll release:
+
+```
+minisign -G -p installer\minisign.pub -s $env:USERPROFILE\.minisign\deckhand.key
+```
+
+Commit `minisign.pub`. Never commit `deckhand.key`. Keep a backup of it
+and its password somewhere safe: without them, no update can be made
+that installed copies will accept.
+
+### Publishing a release
+
+1. Set the version in `crates/deckhand-app/Cargo.toml`.
+2. Build the program, then the installer, as above.
+3. Sign the installer. Building it again means signing it again.
+
+   ```
+   minisign -Sm target\installer\deckhand_setup.exe -s $env:USERPROFILE\.minisign\deckhand.key
+   ```
+
+4. Check it, which should say "Signature and comment signature verified":
+
+   ```
+   minisign -Vm target\installer\deckhand_setup.exe -p installer\minisign.pub
+   ```
+
+5. Publish a full release on GitHub, not a pre-release, tagged with the
+   version, such as `v1.0.0`, with `deckhand_setup.exe` and
+   `deckhand_setup.exe.minisig`. Its notes are what people are shown.
+
+This isn't Windows code signing, so SmartScreen may still warn about the
+setup program.
+
 ## Licence
+
+Code from other projects keeps its own licence, see
+`THIRD-PARTY-NOTICES.md`.
 
 MIT. Alex chose MIT on 30 December 2026 so people can do whatever they want with it.

@@ -1,6 +1,7 @@
 //! Embeds the manifest wxWidgets needs (version 6 common controls and
-//! per-monitor DPI awareness), and puts the sounds beside the program, where
-//! it looks for them.
+//! per-monitor DPI awareness), version details, which Explorer shows and the
+//! installer reads, and the key that updates are checked with. Also puts the
+//! sounds beside the program, where it looks for them.
 
 use std::path::Path;
 
@@ -8,7 +9,18 @@ fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         embed_manifest::embed_manifest(embed_manifest::new_manifest("GalacticDeckhand"))
             .expect("embed manifest");
+        let mut details = winresource::WindowsResource::new();
+        details
+            .set("ProductName", "Galactic Deckhand")
+            .set("FileDescription", "Galactic Deckhand")
+            .set("CompanyName", "G4p Studios")
+            .set("LegalCopyright", "Copyright (c) 2026 Alex Chapman");
+        details.compile().expect("version details");
     }
+    // The second line of minisign's public key file is the key itself.
+    println!("cargo:rerun-if-changed=../../installer/minisign.pub");
+    let key = std::fs::read_to_string("../../installer/minisign.pub").unwrap_or_default();
+    println!("cargo:rustc-env=DECKHAND_UPDATE_KEY={}", key.lines().nth(1).unwrap_or("").trim());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../sounds");
     let out = std::env::var_os("OUT_DIR").expect("OUT_DIR");
